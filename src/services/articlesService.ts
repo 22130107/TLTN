@@ -485,6 +485,10 @@ export async function getArticlesByPlaceId(
 export async function createPlaceArticle(
   input: CreatePlaceArticleInput,
 ): Promise<Article> {
+  if (!input.userId) {
+    throw new Error("Yêu cầu đăng nhập tài khoản để đăng bài viết nhận xét.")
+  }
+
   const timestamp = Date.now()
   const randomSuffix = Math.random().toString(36).substring(2, 7)
   const id = `place-art-${timestamp}-${randomSuffix}`

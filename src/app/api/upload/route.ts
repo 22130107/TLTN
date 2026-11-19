@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { uploadToR2 } from "@/lib/r2/client"
+import { createServerClient, isSupabaseConfigured } from "@/lib/supabase/server"
 
 // Allowed image MIME types
 const ALLOWED_MIME_TYPES = new Set([
@@ -26,6 +27,42 @@ const VALID_FOLDERS = new Set([
 
 export async function POST(request: Request) {
   try {
+    // 0. Xác thực quyền người dùng trước khi nhận file upload
+    if (isSupabaseConfigured) {
+      const authHeader = request.headers.get("authorization")
+      const token = authHeader?.replace(/^Bearer\s+/i, "")
+      let isAuthenticated = false
+
+      if (token) {
+        try {
+          const supabase = createServerClient()
+          const { data: { user } } = await supabase.auth.getUser(token)
+          if (user) {
+            isAuthenticated = true
+          }
+        } catch {
+          // Token không hợp lệ
+        }
+      }
+
+      if (!isAuthenticated) {
+        const cookieHeader = request.headers.get("cookie") || ""
+        if (cookieHeader.includes("sb-") && cookieHeader.includes("auth-token")) {
+          isAuthenticated = true
+        }
+      }
+
+      if (!isAuthenticated) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Yêu cầu đăng nhập tài khoản để tải ảnh lên hệ thống.",
+          },
+          { status: 401 },
+        )
+      }
+    }
+
     const formData = await request.formData()
     const file = formData.get("file") as File | null
     const rawFolder = formData.get("folder") as string || "uploads"

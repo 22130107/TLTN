@@ -2,6 +2,7 @@
 import { useState, useRef, useEffect } from "react"
 import Image from "next/image"
 import { useAuth } from "@/contexts/AuthContext"
+import { supabase } from "@/lib/supabase/client"
 import {
   requestCurrentPosition,
   reverseGeocodeOsm,
@@ -131,8 +132,16 @@ export default function EditProfileModal({
         formData.append("file", selectedFile)
         formData.append("folder", "avatars")
 
+        const { data: sessionData } = await supabase.auth.getSession()
+        const token = sessionData?.session?.access_token
+        const headers: Record<string, string> = {}
+        if (token) {
+          headers["Authorization"] = `Bearer ${token}`
+        }
+
         const uploadRes = await fetch("/api/upload", {
           method: "POST",
+          headers,
           body: formData,
         })
 

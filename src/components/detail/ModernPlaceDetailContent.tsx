@@ -20,7 +20,6 @@ export default function ModernPlaceDetailContent({
           alt={place.name}
           fill
           priority
-          unoptimized={place.image.startsWith("http")}
           sizes="(max-width: 1024px) 100vw, 65vw"
           className="object-cover"
         />

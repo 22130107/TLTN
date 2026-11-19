@@ -8,6 +8,22 @@ import type {
 import type { ProfileRow } from "@/lib/supabase/types"
 
 /**
+ * Trợ thủ lấy Authorization headers chứa Supabase Access Token
+ */
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  }
+  try {
+    const { data } = await supabase.auth.getSession()
+    if (data?.session?.access_token) {
+      headers["Authorization"] = `Bearer ${data.session.access_token}`
+    }
+  } catch {}
+  return headers
+}
+
+/**
  * Lấy thông tin tóm tắt của một người dùng theo ID hoặc Email từ Supabase
  */
 export async function getUserProfileById(
@@ -58,7 +74,7 @@ export async function getCoupleFullStatus(
       `/api/couple/status?userId=${encodeURIComponent(userId)}`,
       {
         method: "GET",
-        headers: { "Content-Type": "application/json" },
+        headers: await getAuthHeaders(),
         cache: "no-store",
       },
     )
@@ -133,7 +149,7 @@ export async function sendCoupleRequest(
 
     const res = await fetch("/api/couple/request", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: await getAuthHeaders(),
       body: JSON.stringify({ senderId, target: trimmedTarget }),
     })
 
@@ -163,7 +179,7 @@ export async function acceptCoupleRequest(
   try {
     const res = await fetch("/api/couple/accept", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: await getAuthHeaders(),
       body: JSON.stringify({ requestId, userId: currentUserId }),
     })
 
@@ -196,7 +212,7 @@ export async function rejectCoupleRequest(
   try {
     const res = await fetch("/api/couple/reject", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: await getAuthHeaders(),
       body: JSON.stringify({ requestId, userId: currentUserId }),
     })
 
@@ -223,7 +239,7 @@ export async function cancelCoupleRequest(
   try {
     const res = await fetch("/api/couple/cancel", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: await getAuthHeaders(),
       body: JSON.stringify({ requestId, userId: currentUserId }),
     })
 
@@ -249,7 +265,7 @@ export async function unpairCouple(
   try {
     const res = await fetch("/api/couple/unpair", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: await getAuthHeaders(),
       body: JSON.stringify({ coupleId, userId: currentUserId }),
     })
 
@@ -276,7 +292,7 @@ export async function updateAnniversaryDate(
   try {
     const res = await fetch("/api/couple/anniversary", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: await getAuthHeaders(),
       body: JSON.stringify({ coupleId, userId: currentUserId, date: newDate }),
     })
 
@@ -329,7 +345,7 @@ export async function sendCoupleMessageHttp(
   try {
     const res = await fetch("/api/couple/message", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: await getAuthHeaders(),
       body: JSON.stringify({ coupleId, senderId, text, type }),
     })
     const data = await res.json()

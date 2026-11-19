@@ -166,6 +166,12 @@ export default function CreatePlaceArticleModal({
     e.preventDefault()
     setErrorMsg("")
 
+    if (!user) {
+      setErrorMsg("Bạn cần đăng nhập tài khoản để gửi bài viết nhận xét quán ăn.")
+      openAuthModal("login")
+      return
+    }
+
     const trimmedTitle = title.trim()
     if (trimmedTitle.length < 6) {
       setErrorMsg("Tiêu đề bài viết cần có ít nhất 6 ký tự.")
@@ -214,15 +220,14 @@ export default function CreatePlaceArticleModal({
     const authorName =
       profile?.display_name ||
       (user?.user_metadata?.full_name as string) ||
-      (user?.email ? user.email.split("@")[0] : "Thực khách ẩn danh")
+      (user?.email ? user.email.split("@")[0] : "Thành viên HYUN")
 
     const authorAvatar =
       profile?.avatar_url ||
       (user?.user_metadata?.avatar_url as string) ||
-      "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150"
+      "/img/profile-avatar.png"
 
-    const authorRole =
-      profile?.bio || (user ? "Thành viên cộng đồng" : "Thực khách trải nghiệm")
+    const authorRole = profile?.bio || "Thành viên cộng đồng"
 
     const input: CreatePlaceArticleInput = {
       title: trimmedTitle,
@@ -240,7 +245,7 @@ export default function CreatePlaceArticleModal({
       authorName,
       authorAvatar,
       authorRole,
-      userId: user?.id,
+      userId: user.id,
     }
 
     try {
@@ -311,23 +316,25 @@ export default function CreatePlaceArticleModal({
           </button>
         </div>
 
-        {/* User Status / Guest Notice Banner */}
+        {/* User Status / Authentication Requirement Banner */}
         {!user ? (
-          <div className="mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#1E293B] bg-[#FFF5EF] p-3.5 shadow-[1.5px_1.5px_0px_#1E293B]">
-            <div className="flex items-center gap-2.5">
-              <span className="text-xl">💡</span>
-              <p className="text-xs sm:text-sm font-semibold text-[#1E293B]">
-                Bạn đang chia sẻ với tư cách{" "}
-                <span className="font-black text-[#E55067]">khách ẩn danh</span>
-                . Bạn có muốn đăng nhập để lưu bài vào hồ sơ cá nhân?
+          <div className="mb-5 rounded-xl border-2 border-rose-400 bg-rose-50 p-4 shadow-[1.5px_1.5px_0px_#1E293B]">
+            <div className="flex items-center gap-2.5 mb-1.5">
+              <span className="text-xl">🔒</span>
+              <p className="text-xs sm:text-sm font-black text-rose-800">
+                Yêu cầu đăng nhập tài khoản để nhận xét
               </p>
             </div>
+            <p className="text-xs text-rose-700 font-medium mb-3">
+              Để đảm bảo trải nghiệm chân thực và uy tín cho cộng đồng, bạn cần đăng nhập tài khoản trước khi viết bài review về quán.
+            </p>
             <button
               type="button"
               onClick={() => openAuthModal("login")}
-              className="shrink-0 rounded-lg border border-[#1E293B] bg-[#FFE4E8] px-3.5 py-1.5 text-xs font-black text-[#E55067] shadow-[1.5px_1.5px_0px_#1E293B] hover:-translate-y-0.5 active:translate-y-0 transition-transform cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E293B] bg-[#E55067] px-4 py-2 text-xs font-black text-white shadow-[1.5px_1.5px_0px_#1E293B] hover:-translate-y-0.5 active:translate-y-0 transition-transform cursor-pointer"
             >
-              Đăng nhập ngay
+              <span>🔑</span>
+              <span>Đăng nhập ngay để viết bài</span>
             </button>
           </div>
         ) : (
@@ -739,7 +746,7 @@ export default function CreatePlaceArticleModal({
             </button>
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || !user}
               className="w-full sm:w-auto flex items-center justify-center gap-2 rounded-xl border border-[#1E293B] bg-[#E55067] px-6 py-2.5 text-xs sm:text-sm font-black text-white shadow-[2px_2px_0px_#1E293B] hover:shadow-[3px_3px_0px_#1E293B] hover:-translate-x-0.5 hover:-translate-y-0.5 active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isSubmitting ? (

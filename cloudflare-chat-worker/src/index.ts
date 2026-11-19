@@ -17,18 +17,22 @@ import type {
   ExecutionContext,
 } from "./types.ts"
 
-const corsHeaders: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+function getCorsHeaders(request?: Request): Record<string, string> {
+  const origin = request?.headers.get("Origin") || "*"
+  return {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Access-Control-Allow-Credentials": "true",
+  }
 }
 
-function jsonResponse(data: unknown, status = 200): Response {
+function jsonResponse(data: unknown, status = 200, request?: Request): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       "Content-Type": "application/json",
-      ...corsHeaders,
+      ...getCorsHeaders(request),
     },
   })
 }
@@ -54,7 +58,7 @@ export default {
     if (request.method === "OPTIONS") {
       return new Response(null, {
         status: 204,
-        headers: corsHeaders,
+        headers: getCorsHeaders(request),
       })
     }
 
@@ -310,17 +314,17 @@ export default {
     if (upgradeHeader !== "websocket") {
       return new Response("Expected Upgrade: websocket", {
         status: 426,
-        headers: corsHeaders,
+        headers: getCorsHeaders(request),
       })
     }
 
     const coupleId = url.searchParams.get("coupleId")
     const userId = url.searchParams.get("userId")
 
-    if (!coupleId || !userId) {
-      return new Response("Missing coupleId or userId query parameter", {
+    if (!coupleId || !userId || coupleId.length > 100 || userId.length > 100) {
+      return new Response("Missing or invalid coupleId or userId query parameter", {
         status: 400,
-        headers: corsHeaders,
+        headers: getCorsHeaders(request),
       })
     }
 

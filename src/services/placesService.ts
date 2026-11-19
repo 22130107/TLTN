@@ -140,6 +140,7 @@ export async function getExplorePlaces(): Promise<ExplorePlace[]> {
       .from("places")
       .select("*")
       .order("rating", { ascending: false })
+      .limit(200)
 
     if (error || !data || data.length === 0) {
       return EXPLORE_PLACES

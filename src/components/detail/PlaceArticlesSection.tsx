@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react"
 import Image from "next/image"
 import Link from "next/link"
+import { useAuth } from "@/contexts/AuthContext"
 import type { PlaceDetailModel } from "@/types/placeDetail"
 import type { Article } from "@/types/article"
 import { getArticlesByPlaceId } from "@/services/articlesService"
@@ -53,11 +54,25 @@ function getCategoryLabel(article: Article): string {
 export default function PlaceArticlesSection({
   place,
 }: PlaceArticlesSectionProps) {
+  const { user, openAuthModal } = useAuth()
   const [articles, setArticles] = useState<Article[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [toast, setToast] = useState<ToastNotification | null>(null)
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({})
+
+  const handleOpenModal = () => {
+    if (!user) {
+      setToast({
+        title: "Yêu cầu đăng nhập 🔒",
+        message:
+          "Vui lòng đăng nhập tài khoản để nhận xét và viết bài chia sẻ trải nghiệm về quán.",
+      })
+      openAuthModal("login")
+      return
+    }
+    setIsModalOpen(true)
+  }
 
   // Fetch articles on mount or place ID change
   useEffect(() => {
@@ -156,7 +171,7 @@ export default function PlaceArticlesSection({
           {/* Primary Action Button */}
           <button
             type="button"
-            onClick={() => setIsModalOpen(true)}
+            onClick={handleOpenModal}
             className="bg-[#E55067] text-white font-bold border border-[#1E293B] shadow-[1.5px_1.5px_0px_#1E293B] hover:shadow-[2px_2px_0px_#1E293B] hover:-translate-x-0.5 hover:-translate-y-0.5 active:translate-x-0.5 active:translate-y-0.5 rounded-full px-4 py-2 text-xs sm:text-sm cursor-pointer transition-all flex items-center gap-1.5 shrink-0"
           >
             <span>+</span>

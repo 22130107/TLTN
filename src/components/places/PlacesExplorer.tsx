@@ -100,6 +100,8 @@ export default function PlacesExplorer({
   }, [urlQuery])
 
   const [currentPage, setCurrentPage] = useState(1)
+  const PAGE_SIZE = 12
+
   const placesWithCalculatedDistance = useMemo(() => {
     if (!userLocation) return allPlaces
 
@@ -193,6 +195,21 @@ export default function PlacesExplorer({
     })
   }, [placesWithCalculatedDistance, filter, searchQuery])
 
+  const totalPages = Math.ceil(filteredPlaces.length / PAGE_SIZE) || 1
+
+  // Cắt lát quán ăn theo trang hiện tại để tối ưu render DOM
+  const paginatedPlaces = useMemo(() => {
+    const startIndex = (currentPage - 1) * PAGE_SIZE
+    return filteredPlaces.slice(startIndex, startIndex + PAGE_SIZE)
+  }, [filteredPlaces, currentPage, PAGE_SIZE])
+
+  const handlePageChange = (newPage: number) => {
+    setCurrentPage(newPage)
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 180, behavior: "smooth" })
+    }
+  }
+
   const handleResetFilter = () => {
     setSearchQuery("")
     setFilter({
@@ -205,8 +222,15 @@ export default function PlacesExplorer({
     })
     setCurrentPage(1)
   }
+
   const miniMapPlaces = useMemo(() => {
-    return allPlaces.map((p) => {
+    // Ưu tiên hiển thị tối đa 40 quán phù hợp bộ lọc để tối ưu hiệu năng Leaflet map
+    const source =
+      filteredPlaces.length > 0
+        ? filteredPlaces.slice(0, 40)
+        : allPlaces.slice(0, 40)
+
+    return source.map((p) => {
       const coords = {
         lat: p.latitude ?? getDistrictCoordinates(p.district).lat,
         lng: p.longitude ?? getDistrictCoordinates(p.district).lng,
@@ -221,7 +245,7 @@ export default function PlacesExplorer({
         badge: p.badge,
       }
     })
-  }, [allPlaces])
+  }, [filteredPlaces, allPlaces])
 
   return (
     <div className={`w-full ${className}`}>
@@ -323,10 +347,10 @@ export default function PlacesExplorer({
             </div>
           )}
 
-          {}
+          {/* Cards Grid: 4 columns on large desktop, responsive */}
           {filteredPlaces.length > 0 ? (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 sm:gap-5">
-              {filteredPlaces.map((place) => (
+              {paginatedPlaces.map((place) => (
                 <ExploreCard key={place.id} place={place} />
               ))}
             </div>
@@ -348,10 +372,11 @@ export default function PlacesExplorer({
             </div>
           )}
 
-          {}
+          {/* Dynamic Pagination Controls */}
           <ExplorePagination
             currentPage={currentPage}
-            onPageChange={setCurrentPage}
+            totalPages={totalPages}
+            onPageChange={handlePageChange}
           />
         </div>
       </div>
