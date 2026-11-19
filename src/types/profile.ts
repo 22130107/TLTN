@@ -32,8 +32,22 @@ export interface UserProfile {
 
 export type ScheduleStatus = "upcoming" | "completed" | "in_progress"
 
+export interface Itinerary {
+  id: string
+  userId: string
+  title: string
+  description?: string
+  startDate?: string
+  endDate?: string
+  isDefault: boolean
+  createdAt?: string
+  updatedAt?: string
+  itemsCount?: number
+}
+
 export interface ScheduleItem {
   id: string
+  itineraryId?: string
   placeId?: string
   userId?: string | null
   placeName: string

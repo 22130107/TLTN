@@ -5,6 +5,7 @@ export type ScheduleStatusType = Database["public"]["Enums"]["schedule_status_en
 
 export interface UpdateScheduleInput {
   placeId?: string
+  itineraryId?: string | null
   scheduledDate?: string
   timeSlot?: string
   partySize?: number
@@ -25,6 +26,8 @@ export async function updateScheduleInDb(
     }
 
     if (input.placeId) updatePayload.place_id = input.placeId
+    if (input.itineraryId !== undefined)
+      updatePayload.itinerary_id = input.itineraryId
     if (input.scheduledDate) updatePayload.scheduled_date = input.scheduledDate
     if (input.timeSlot) updatePayload.time_slot = input.timeSlot
     if (typeof input.partySize === "number")
@@ -83,6 +86,7 @@ export async function deleteScheduleInDb(
 export interface CreateScheduleInput {
   userId: string
   placeId: string
+  itineraryId?: string | null
   scheduledDate: string
   timeSlot: string
   partySize: number
@@ -104,6 +108,7 @@ export async function createBatchSchedulesInDb(
     const payloads = items.map((item) => ({
       user_id: item.userId,
       place_id: item.placeId,
+      itinerary_id: item.itineraryId || null,
       scheduled_date: item.scheduledDate,
       time_slot: item.timeSlot,
       party_size: item.partySize,
@@ -128,6 +133,43 @@ export async function createBatchSchedulesInDb(
       insertedCount: 0,
       error:
         err instanceof Error ? err.message : "Lỗi khi lưu các chặng lịch hẹn",
+    }
+  }
+}
+
+/**
+ * Tạo 1 chặng lịch hẹn đơn lẻ vào Supabase DB
+ */
+export async function createScheduleInDb(
+  item: CreateScheduleInput,
+): Promise<{ success: boolean; id?: string; error?: string }> {
+  try {
+    const { data, error } = await supabase
+      .from("schedules")
+      .insert({
+        user_id: item.userId,
+        place_id: item.placeId,
+        itinerary_id: item.itineraryId || null,
+        scheduled_date: item.scheduledDate,
+        time_slot: item.timeSlot,
+        party_size: item.partySize,
+        status: item.status || "confirmed",
+        notes: item.notes ? item.notes.trim() : null,
+      } as never)
+      .select("id")
+      .single()
+
+    if (error) {
+      console.error("[scheduleClientService] createSchedule error:", error)
+      return { success: false, error: error.message }
+    }
+
+    return { success: true, id: (data as unknown as { id: string })?.id }
+  } catch (err) {
+    return {
+      success: false,
+      error:
+        err instanceof Error ? err.message : "Lỗi khi lưu lịch hẹn vào cơ sở dữ liệu",
     }
   }
 }

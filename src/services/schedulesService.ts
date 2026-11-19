@@ -39,6 +39,7 @@ function mapScheduleRowToItem(row: ScheduleWithPlaceRow): ScheduleItem {
 
   return {
     id: row.id,
+    itineraryId: row.itinerary_id || undefined,
     placeId: row.place_id,
     userId: row.user_id,
     placeName: place?.name || "Địa điểm ẩm thực",
