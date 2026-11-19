@@ -107,11 +107,24 @@ CREATE TABLE IF NOT EXISTS public.articles (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 7. SCHEDULES TABLE (Culinary Tour, Food Bookings & Itinerary)
+-- 7. ITINERARIES & SCHEDULES TABLES (Culinary Tour, Food Bookings & Multi-Itinerary)
+CREATE TABLE IF NOT EXISTS public.itineraries (
+  id TEXT PRIMARY KEY DEFAULT ('itin-' || substr(md5(random()::text), 1, 8)),
+  user_id UUID NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT,
+  start_date DATE,
+  end_date DATE,
+  is_default BOOLEAN DEFAULT FALSE,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS public.schedules (
   id TEXT PRIMARY KEY DEFAULT ('sch-' || substr(md5(random()::text), 1, 8)),
   user_id UUID,
   place_id TEXT REFERENCES public.places(id) ON DELETE CASCADE,
+  itinerary_id TEXT REFERENCES public.itineraries(id) ON DELETE CASCADE,
   scheduled_date DATE NOT NULL DEFAULT CURRENT_DATE,
   time_slot TEXT NOT NULL DEFAULT '18:30 - 20:00',
   party_size INTEGER DEFAULT 2,
@@ -120,6 +133,48 @@ CREATE TABLE IF NOT EXISTS public.schedules (
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+ALTER TABLE public.schedules 
+ADD COLUMN IF NOT EXISTS itinerary_id TEXT REFERENCES public.itineraries(id) ON DELETE CASCADE;
+
+CREATE INDEX IF NOT EXISTS idx_itineraries_user_id ON public.itineraries(user_id);
+CREATE INDEX IF NOT EXISTS idx_schedules_itinerary_id ON public.schedules(itinerary_id);
+
+-- RLS POLICIES FOR ITINERARIES
+ALTER TABLE public.itineraries ENABLE ROW LEVEL SECURITY;
+
+DO $$ BEGIN
+  CREATE POLICY "Users can view their own itineraries"
+    ON public.itineraries FOR SELECT
+    TO authenticated
+    USING (auth.uid() = user_id);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+  CREATE POLICY "Users can create their own itineraries"
+    ON public.itineraries FOR INSERT
+    TO authenticated
+    WITH CHECK (auth.uid() = user_id);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+  CREATE POLICY "Users can update their own itineraries"
+    ON public.itineraries FOR UPDATE
+    TO authenticated
+    USING (auth.uid() = user_id)
+    WITH CHECK (auth.uid() = user_id);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+  CREATE POLICY "Users can delete their own itineraries"
+    ON public.itineraries FOR DELETE
+    TO authenticated
+    USING (auth.uid() = user_id);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+  CREATE POLICY "Allow service_role full itineraries" ON public.itineraries FOR ALL USING (true);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 -- 8. FAVORITES TABLE (User bookmarked places)
 CREATE TABLE IF NOT EXISTS public.favorites (
@@ -188,20 +243,60 @@ DO $$ BEGIN
   CREATE POLICY "Allow service_role full profiles" ON public.profiles FOR ALL USING (true);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
+-- Schedules RLS Policies: Chỉ user sở hữu mới có quyền xem & thao tác
 DO $$ BEGIN
-  CREATE POLICY "Allow public read schedules" ON public.schedules FOR SELECT USING (true);
+  CREATE POLICY "Users can read own schedules" ON public.schedules
+    FOR SELECT TO authenticated USING (auth.uid() = user_id);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+  CREATE POLICY "Users can insert own schedules" ON public.schedules
+    FOR INSERT TO authenticated WITH CHECK (auth.uid() = user_id);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+  CREATE POLICY "Users can update own schedules" ON public.schedules
+    FOR UPDATE TO authenticated USING (auth.uid() = user_id);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+  CREATE POLICY "Users can delete own schedules" ON public.schedules
+    FOR DELETE TO authenticated USING (auth.uid() = user_id);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
   CREATE POLICY "Allow service_role full schedules" ON public.schedules FOR ALL USING (true);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
+-- Favorites RLS Policies: Người dùng chỉ đọc và thao tác trên danh sách yêu thích của mình
 DO $$ BEGIN
-  CREATE POLICY "Allow public read favorites" ON public.favorites FOR SELECT USING (true);
+  CREATE POLICY "Users can read own favorites" ON public.favorites
+    FOR SELECT TO authenticated USING (auth.uid() = user_id);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+  CREATE POLICY "Users can insert own favorites" ON public.favorites
+    FOR INSERT TO authenticated WITH CHECK (auth.uid() = user_id);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+  CREATE POLICY "Users can delete own favorites" ON public.favorites
+    FOR DELETE TO authenticated USING (auth.uid() = user_id);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
   CREATE POLICY "Allow service_role full favorites" ON public.favorites FOR ALL USING (true);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+-- Articles & Reviews Insert Permissions
+DO $$ BEGIN
+  CREATE POLICY "Authenticated users can create articles" ON public.articles
+    FOR INSERT TO authenticated WITH CHECK (auth.uid() = user_id);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+  CREATE POLICY "Authenticated users can create reviews" ON public.reviews
+    FOR INSERT TO authenticated WITH CHECK (auth.uid() = user_id);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 -- 11. COUPLES & COUPLE REQUESTS (Cặp đôi & Lời mời ghép đôi)
@@ -237,16 +332,35 @@ CREATE INDEX IF NOT EXISTS idx_couple_requests_sender ON public.couple_requests(
 ALTER TABLE public.couples ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.couple_requests ENABLE ROW LEVEL SECURITY;
 
+-- Couples RLS: Chỉ 2 người trong cặp đôi mới được xem & cập nhật
 DO $$ BEGIN
-  CREATE POLICY "Allow public read couples" ON public.couples FOR SELECT USING (true);
+  CREATE POLICY "Users can read own couples" ON public.couples
+    FOR SELECT TO authenticated USING (auth.uid() = user_1 OR auth.uid() = user_2);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+  CREATE POLICY "Users can update own couples" ON public.couples
+    FOR UPDATE TO authenticated USING (auth.uid() = user_1 OR auth.uid() = user_2);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
   CREATE POLICY "Allow service_role full couples" ON public.couples FOR ALL USING (true);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
+-- Couple Requests RLS: Chỉ người gửi và người nhận mới có quyền xem & xử lý
 DO $$ BEGIN
-  CREATE POLICY "Allow public read couple_requests" ON public.couple_requests FOR SELECT USING (true);
+  CREATE POLICY "Users can read own couple requests" ON public.couple_requests
+    FOR SELECT TO authenticated USING (auth.uid() = sender_id OR auth.uid() = receiver_id);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+  CREATE POLICY "Users can insert own couple requests" ON public.couple_requests
+    FOR INSERT TO authenticated WITH CHECK (auth.uid() = sender_id);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+  CREATE POLICY "Users can update own couple requests" ON public.couple_requests
+    FOR UPDATE TO authenticated USING (auth.uid() = receiver_id OR auth.uid() = sender_id);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
@@ -268,8 +382,30 @@ CREATE INDEX IF NOT EXISTS idx_couple_messages_lookup ON public.couple_messages(
 
 ALTER TABLE public.couple_messages ENABLE ROW LEVEL SECURITY;
 
+-- Couple Messages RLS: Chỉ người trong cặp đôi mới được xem & gửi tin nhắn
 DO $$ BEGIN
-  CREATE POLICY "Allow public read couple_messages" ON public.couple_messages FOR SELECT USING (true);
+  CREATE POLICY "Users can read own couple messages" ON public.couple_messages
+    FOR SELECT TO authenticated
+    USING (
+      EXISTS (
+        SELECT 1 FROM public.couples c
+        WHERE c.id = couple_messages.couple_id
+        AND (c.user_1 = auth.uid() OR c.user_2 = auth.uid())
+      )
+    );
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+  CREATE POLICY "Users can insert own couple messages" ON public.couple_messages
+    FOR INSERT TO authenticated
+    WITH CHECK (
+      auth.uid() = sender_id
+      AND EXISTS (
+        SELECT 1 FROM public.couples c
+        WHERE c.id = couple_messages.couple_id
+        AND (c.user_1 = auth.uid() OR c.user_2 = auth.uid())
+      )
+    );
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN

@@ -507,6 +507,51 @@ export interface Database {
         }
       }
 
+      itineraries: {
+        Row: {
+          id: string
+          user_id: string
+          title: string
+          description: string | null
+          start_date: string | null
+          end_date: string | null
+          is_default: boolean
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          user_id: string
+          title: string
+          description?: string | null
+          start_date?: string | null
+          end_date?: string | null
+          is_default?: boolean
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          user_id?: string
+          title?: string
+          description?: string | null
+          start_date?: string | null
+          end_date?: string | null
+          is_default?: boolean
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "itineraries_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          }
+        ]
+      }
+
       schedules: {
         Row: {
           id: string
@@ -514,6 +559,8 @@ export interface Database {
           user_id: string | null
 
           place_id: string
+
+          itinerary_id: string | null
 
           scheduled_date: string
 
@@ -537,6 +584,8 @@ export interface Database {
 
           place_id: string
 
+          itinerary_id?: string | null
+
           scheduled_date?: string
 
           time_slot?: string
@@ -559,6 +608,8 @@ export interface Database {
 
           place_id?: string
 
+          itinerary_id?: string | null
+
           scheduled_date?: string
 
           time_slot?: string
@@ -573,6 +624,23 @@ export interface Database {
 
           updated_at?: string
         }
+
+        Relationships: [
+          {
+            foreignKeyName: "schedules_itinerary_id_fkey"
+            columns: ["itinerary_id"]
+            isOneToOne: false
+            referencedRelation: "itineraries"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "schedules_place_id_fkey"
+            columns: ["place_id"]
+            isOneToOne: false
+            referencedRelation: "places"
+            referencedColumns: ["id"]
+          }
+        ]
       }
 
       favorites: {
@@ -700,3 +768,7 @@ export type CategoryRow = Database["public"]["Tables"]["categories"]["Row"]
 export type CoupleRow = Database["public"]["Tables"]["couples"]["Row"]
 
 export type CoupleRequestRow = Database["public"]["Tables"]["couple_requests"]["Row"]
+
+export type ItineraryRow = Database["public"]["Tables"]["itineraries"]["Row"]
+export type ItineraryInsert = Database["public"]["Tables"]["itineraries"]["Insert"]
+export type ItineraryUpdate = Database["public"]["Tables"]["itineraries"]["Update"]
