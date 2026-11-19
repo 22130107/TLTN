@@ -1,8 +1,10 @@
-"use client" /* Backdrop */ /* Modal Dialog */ /* Header */ /* Not Logged In Alert */ /* Form */ /* Địa điểm quán */ /* Ngày hẹn & Khung giờ */ /* Số lượng khách */ /* Ghi chú */ /* Buttons */
-import { useState } from "react"
+"use client"
+
+import { useState, useEffect } from "react"
 import { supabase } from "@/lib/supabase/client"
 import { useAuth } from "@/contexts/AuthContext"
 import type { Database } from "@/lib/supabase/types"
+import type { Itinerary } from "@/types/profile"
 
 export interface CreateScheduleModalProps {
   isOpen: boolean
@@ -10,6 +12,8 @@ export interface CreateScheduleModalProps {
   onSuccess: () => void
   places: Array<{ id: string; name: string }>
   defaultPlaceId?: string
+  itineraries?: Itinerary[]
+  defaultItineraryId?: string
 }
 
 export default function CreateScheduleModal({
@@ -18,10 +22,15 @@ export default function CreateScheduleModal({
   onSuccess,
   places,
   defaultPlaceId,
+  itineraries,
+  defaultItineraryId,
 }: CreateScheduleModalProps) {
   const { user, openAuthModal } = useAuth()
 
   const [placeId, setPlaceId] = useState(defaultPlaceId || places[0]?.id || "")
+  const [itineraryId, setItineraryId] = useState(
+    defaultItineraryId || itineraries?.[0]?.id || "",
+  )
   const [scheduledDate, setScheduledDate] = useState(() => {
     const today = new Date()
     return today.toISOString().split("T")[0]
@@ -31,6 +40,37 @@ export default function CreateScheduleModal({
   const [notes, setNotes] = useState("")
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState("")
+
+  useEffect(() => {
+    if (isOpen) {
+      if (defaultPlaceId) {
+        setPlaceId(defaultPlaceId)
+      } else if (places.length > 0) {
+        setPlaceId((prev) => prev || places[0].id)
+      }
+
+      if (defaultItineraryId) {
+        setItineraryId(defaultItineraryId)
+      } else if (itineraries && itineraries.length > 0) {
+        setItineraryId((prev) => {
+          if (prev && itineraries.some((i) => i.id === prev)) return prev
+          const def = itineraries.find((i) => i.isDefault) || itineraries[0]
+          return def.id
+        })
+      }
+      setErrorMsg("")
+    }
+  }, [isOpen, defaultPlaceId, defaultItineraryId, itineraries, places])
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && isOpen && !isSubmitting) {
+        onClose()
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [isOpen, isSubmitting, onClose])
 
   if (!isOpen) return null
 
@@ -53,6 +93,7 @@ export default function CreateScheduleModal({
       const payload: Database["public"]["Tables"]["schedules"]["Insert"] = {
         user_id: user.id,
         place_id: placeId,
+        itinerary_id: itineraryId || null,
         scheduled_date: scheduledDate,
         time_slot: timeSlot,
         party_size: partySize,
@@ -79,15 +120,15 @@ export default function CreateScheduleModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      {}
+      {/* Backdrop */}
       <div
         className="fixed inset-0 bg-[#1E293B]/60 backdrop-blur-xs transition-opacity"
         onClick={onClose}
       />
 
-      {}
+      {/* Modal Dialog */}
       <div className="relative w-full max-w-lg rounded-xl border border-[#1E293B] bg-white p-6 sm:p-7 shadow-[3px_3px_0px_#1E293B] z-10 max-h-[90vh] overflow-y-auto">
-        {}
+        {/* Header */}
         <div className="flex items-center justify-between border-b border-[#E8DDD1] pb-4 mb-5">
           <div className="flex items-center gap-3">
             <span className="flex size-9 items-center justify-center rounded-lg bg-neutral-50 border border-[#1E293B] text-[#1E293B] shadow-[1px_1px_0px_#1E293B]">
@@ -119,13 +160,13 @@ export default function CreateScheduleModal({
           <button
             type="button"
             onClick={onClose}
-            className="flex size-8 items-center justify-center rounded-full border-2 border-[#1E293B] bg-slate-100 text-[#1E293B] hover:bg-rose-50 hover:text-[#FF5376] transition-colors"
+            className="flex size-8 items-center justify-center rounded-full border-2 border-[#1E293B] bg-slate-100 text-[#1E293B] hover:bg-rose-50 hover:text-[#FF5376] transition-colors cursor-pointer"
           >
             ✕
           </button>
         </div>
 
-        {}
+        {/* Not Logged In Alert */}
         {!user && (
           <div className="mb-5 rounded-2xl border-2 border-[#1E293B] bg-amber-50 p-4 shadow-[2px_2px_0px_#1E293B]">
             <p className="text-xs font-bold text-amber-900">
@@ -135,7 +176,7 @@ export default function CreateScheduleModal({
             <button
               type="button"
               onClick={() => openAuthModal("login")}
-              className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl border-2 border-[#1E293B] bg-[#FF5376] px-3.5 py-1.5 text-xs font-black text-white shadow-[2px_2px_0px_#1E293B] hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none transition-all"
+              className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl border-2 border-[#1E293B] bg-[#FF5376] px-3.5 py-1.5 text-xs font-black text-white shadow-[2px_2px_0px_#1E293B] hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none transition-all cursor-pointer"
             >
               Đăng nhập ngay →
             </button>
@@ -148,9 +189,30 @@ export default function CreateScheduleModal({
           </div>
         )}
 
-        {}
+        {/* Form */}
         <form onSubmit={handleSubmit} className="space-y-4">
-          {}
+          {/* Chọn lịch trình */}
+          {itineraries && itineraries.length > 0 && (
+            <div>
+              <label className="block text-xs font-black text-[#1E293B] uppercase tracking-wider mb-1.5">
+                Chọn Lịch Trình <span className="text-rose-500">*</span>
+              </label>
+              <select
+                value={itineraryId}
+                onChange={(e) => setItineraryId(e.target.value)}
+                className="w-full rounded-2xl border-2 border-[#1E293B] bg-[#FFFDFC] px-3.5 py-2.5 text-sm font-bold text-[#1E293B] shadow-[2px_2px_0px_#1E293B] focus:outline-none focus:ring-2 focus:ring-[#FF5376] cursor-pointer"
+                required
+              >
+                {itineraries.map((it) => (
+                  <option key={it.id} value={it.id}>
+                    {it.title} {it.isDefault ? "(Mặc định)" : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Địa điểm quán */}
           <div>
             <label className="block text-xs font-black text-[#1E293B] uppercase tracking-wider mb-1.5">
               Địa điểm quán ăn <span className="text-rose-500">*</span>
@@ -158,7 +220,7 @@ export default function CreateScheduleModal({
             <select
               value={placeId}
               onChange={(e) => setPlaceId(e.target.value)}
-              className="w-full rounded-2xl border-2 border-[#1E293B] bg-[#FFFDFC] px-3.5 py-2.5 text-sm font-bold text-[#1E293B] shadow-[2px_2px_0px_#1E293B] focus:outline-none focus:ring-2 focus:ring-[#FF5376]"
+              className="w-full rounded-2xl border-2 border-[#1E293B] bg-[#FFFDFC] px-3.5 py-2.5 text-sm font-bold text-[#1E293B] shadow-[2px_2px_0px_#1E293B] focus:outline-none focus:ring-2 focus:ring-[#FF5376] cursor-pointer"
               required
             >
               {places.map((p) => (
@@ -169,7 +231,7 @@ export default function CreateScheduleModal({
             </select>
           </div>
 
-          {}
+          {/* Ngày hẹn & Khung giờ */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-black text-[#1E293B] uppercase tracking-wider mb-1.5">
@@ -191,7 +253,7 @@ export default function CreateScheduleModal({
               <select
                 value={timeSlot}
                 onChange={(e) => setTimeSlot(e.target.value)}
-                className="w-full rounded-2xl border-2 border-[#1E293B] bg-[#FFFDFC] px-3.5 py-2 text-sm font-bold text-[#1E293B] shadow-[2px_2px_0px_#1E293B] focus:outline-none focus:ring-2 focus:ring-[#FF5376]"
+                className="w-full rounded-2xl border-2 border-[#1E293B] bg-[#FFFDFC] px-3.5 py-2 text-sm font-bold text-[#1E293B] shadow-[2px_2px_0px_#1E293B] focus:outline-none focus:ring-2 focus:ring-[#FF5376] cursor-pointer"
               >
                 <option value="07:30 - 09:00">
                   07:30 - 09:00 (Điểm tâm sáng)
@@ -211,7 +273,7 @@ export default function CreateScheduleModal({
             </div>
           </div>
 
-          {}
+          {/* Số lượng khách */}
           <div>
             <label className="block text-xs font-black text-[#1E293B] uppercase tracking-wider mb-1.5">
               Số lượng người (khách) <span className="text-rose-500">*</span>
@@ -222,7 +284,7 @@ export default function CreateScheduleModal({
                   type="button"
                   key={size}
                   onClick={() => setPartySize(size)}
-                  className={`flex-1 rounded-xl border-2 border-[#1E293B] py-1.5 text-xs font-black transition-all ${
+                  className={`flex-1 rounded-xl border-2 border-[#1E293B] py-1.5 text-xs font-black transition-all cursor-pointer ${
                     partySize === size
                       ? "bg-[#FF5376] text-white shadow-[2px_2px_0px_#1E293B]"
                       : "bg-[#FFF5EF] text-[#1E293B] hover:bg-white"
@@ -234,7 +296,7 @@ export default function CreateScheduleModal({
             </div>
           </div>
 
-          {}
+          {/* Ghi chú */}
           <div>
             <label className="block text-xs font-black text-[#1E293B] uppercase tracking-wider mb-1.5">
               Ghi chú lịch hẹn
@@ -248,19 +310,19 @@ export default function CreateScheduleModal({
             />
           </div>
 
-          {}
+          {/* Buttons */}
           <div className="pt-2 flex items-center justify-end gap-3">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-2xl border-2 border-[#1E293B] bg-slate-100 px-4 py-2 text-xs sm:text-sm font-black text-[#1E293B] shadow-[2px_2px_0px_#1E293B] hover:bg-slate-200 transition-colors"
+              className="rounded-2xl border-2 border-[#1E293B] bg-slate-100 px-4 py-2 text-xs sm:text-sm font-black text-[#1E293B] shadow-[2px_2px_0px_#1E293B] hover:bg-slate-200 transition-colors cursor-pointer"
             >
               Hủy
             </button>
             <button
               type="submit"
               disabled={isSubmitting}
-              className="inline-flex items-center gap-2 rounded-2xl border-2 border-[#1E293B] bg-[#FF5376] px-5 py-2 text-xs sm:text-sm font-black text-white shadow-[3px_3px_0px_#1E293B] hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none transition-all disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-2xl border-2 border-[#1E293B] bg-[#FF5376] px-5 py-2 text-xs sm:text-sm font-black text-white shadow-[3px_3px_0px_#1E293B] hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none transition-all disabled:opacity-50 cursor-pointer"
             >
               {isSubmitting ? (
                 <>
