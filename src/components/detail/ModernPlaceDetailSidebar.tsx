@@ -1,5 +1,10 @@
-"use client" /* Main Info & Booking Card */ /* Opening Hours */ /* Address */ /* Hotline */ /* Action CTAs */ /* Toast alert */ /* Foodie Tip Card */
-import { useState } from "react"
+"use client"
+
+import { useState, useEffect } from "react"
+import { useAuth } from "@/contexts/AuthContext"
+import { supabase } from "@/lib/supabase/client"
+import { deleteScheduleInDb } from "@/services/scheduleClientService"
+import AddToScheduleModal from "./AddToScheduleModal"
 import type { PlaceDetailModel } from "@/types/placeDetail"
 
 interface ModernPlaceDetailSidebarProps {
@@ -9,13 +14,105 @@ interface ModernPlaceDetailSidebarProps {
 export default function ModernPlaceDetailSidebar({
   place,
 }: ModernPlaceDetailSidebarProps) {
+  const { user, openAuthModal } = useAuth()
   const [isSavedToSchedule, setIsSavedToSchedule] = useState(false)
-  const [showToast, setShowToast] = useState(false)
+  const [savedScheduleId, setSavedScheduleId] = useState<string | null>(null)
+  const [isLoading, setIsLoading] = useState(false)
+  const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false)
+  const [toastMessage, setToastMessage] = useState<string | null>(null)
 
-  const handleToggleSchedule = () => {
-    setIsSavedToSchedule(!isSavedToSchedule)
-    setShowToast(true)
-    setTimeout(() => setShowToast(false), 2500)
+  // Kiểm tra xem địa điểm này đã có trong lịch trình của user chưa
+  useEffect(() => {
+    if (!user?.id) {
+      setIsSavedToSchedule(false)
+      setSavedScheduleId(null)
+      return
+    }
+
+    let isMounted = true
+
+    async function checkExistingSchedule() {
+      try {
+        const { data, error } = await supabase
+          .from("schedules")
+          .select("id")
+          .eq("user_id", user!.id)
+          .eq("place_id", place.id)
+          .limit(1)
+
+        if (!error && data && data.length > 0 && isMounted) {
+          setIsSavedToSchedule(true)
+          setSavedScheduleId((data[0] as { id: string }).id)
+        }
+      } catch (err) {
+        console.error("[ModernPlaceDetailSidebar] check schedule error:", err)
+      }
+    }
+
+    checkExistingSchedule()
+
+    return () => {
+      isMounted = false
+    }
+  }, [user?.id, place.id])
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg)
+    setTimeout(() => {
+      setToastMessage(null)
+    }, 3000)
+  }
+
+  const handleToggleSchedule = async () => {
+    if (!user) {
+      showToast("Vui lòng đăng nhập để lưu quán vào lịch trình của bạn 🔒")
+      openAuthModal("login")
+      return
+    }
+
+    if (isLoading) return
+
+    if (isSavedToSchedule && savedScheduleId) {
+      // Gỡ khỏi lịch trình
+      try {
+        setIsLoading(true)
+        const res = await deleteScheduleInDb(savedScheduleId)
+        if (res.success) {
+          // Kiểm tra xem quán còn nằm trong lịch trình nào khác không
+          const { data } = await supabase
+            .from("schedules")
+            .select("id")
+            .eq("user_id", user.id)
+            .eq("place_id", place.id)
+            .limit(1)
+
+          if (data && data.length > 0) {
+            setSavedScheduleId((data[0] as { id: string }).id)
+            showToast("Đã gỡ một lịch hẹn của quán ăn này!")
+          } else {
+            setIsSavedToSchedule(false)
+            setSavedScheduleId(null)
+            showToast("Đã gỡ quán ăn khỏi lịch trình cá nhân!")
+          }
+        } else {
+          showToast(res.error || "Không thể gỡ lịch trình, vui lòng thử lại!")
+        }
+      } catch {
+        showToast("Đã có lỗi xảy ra khi gỡ lịch trình!")
+      } finally {
+        setIsLoading(false)
+      }
+      return
+    }
+
+    // Chưa lưu -> Mở modal chọn lịch trình
+    setIsScheduleModalOpen(true)
+  }
+
+  const handleScheduleSuccess = (newScheduleId: string) => {
+    setIsSavedToSchedule(true)
+    setSavedScheduleId(newScheduleId)
+    showToast("Đã lưu quán ăn vào lịch trình ẩm thực của bạn! 🎉")
   }
 
   const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
@@ -159,40 +256,58 @@ export default function ModernPlaceDetailSidebar({
 
             <button
               type="button"
+              disabled={isLoading}
               onClick={handleToggleSchedule}
-              className={`flex w-full items-center justify-center gap-2 rounded-xl border border-[#1E293B] py-2.5 sm:py-3 text-xs sm:text-sm font-black transition-all duration-200 shadow-[1.5px_1.5px_0px_#1E293B] hover:shadow-[2px_2px_0px_#1E293B] hover:-translate-x-0.5 hover:-translate-y-0.5 active:translate-x-0.5 active:translate-y-0.5 active:shadow-none cursor-pointer ${
+              title={
                 isSavedToSchedule
-                  ? "bg-emerald-50 text-emerald-800"
+                  ? "Bấm để gỡ quán khỏi lịch trình"
+                  : "Thêm vào lịch trình"
+              }
+              className={`flex w-full items-center justify-center gap-2 rounded-xl border border-[#1E293B] py-2.5 sm:py-3 text-xs sm:text-sm font-black transition-all duration-200 shadow-[1.5px_1.5px_0px_#1E293B] hover:shadow-[2px_2px_0px_#1E293B] hover:-translate-x-0.5 hover:-translate-y-0.5 active:translate-x-0.5 active:translate-y-0.5 active:shadow-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                isSavedToSchedule
+                  ? "bg-emerald-50 text-emerald-800 hover:bg-rose-50 hover:text-[#FF5376]"
                   : "bg-[#FFFDFC] text-[#1E293B] hover:text-[#FF5376]"
               }`}
             >
-              <svg
-                className="size-4.5"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth="2.5"
-                  d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
-                />
-              </svg>
+              {isLoading ? (
+                <span className="inline-block size-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+              ) : (
+                <svg
+                  className="size-4.5"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth="2.5"
+                    d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
+                  />
+                </svg>
+              )}
               <span>
                 {isSavedToSchedule
-                  ? "✓ Đã Lưu Vào Lịch Trình"
+                  ? "✓ Đã Thêm Vào Lịch Trình"
                   : "+ Thêm Vào Lịch Trình"}
               </span>
             </button>
+
+            {isSavedToSchedule && (
+              <button
+                type="button"
+                onClick={() => setIsScheduleModalOpen(true)}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#1E293B] bg-[#FFF5EF] py-2 text-xs font-black text-[#1E293B] hover:bg-white shadow-[1px_1px_0px_#1E293B] hover:shadow-[1.5px_1.5px_0px_#1E293B] hover:-translate-x-0.5 hover:-translate-y-0.5 transition-all cursor-pointer"
+              >
+                <span>+ Thêm vào lịch trình khác</span>
+              </button>
+            )}
           </div>
 
           {/* Toast Alert */}
-          {showToast && (
-            <div className="mt-3 rounded-xl border border-[#1E293B] bg-slate-900 text-white px-3 py-2 text-xs text-center font-bold shadow-[1.5px_1.5px_0px_#1E293B] transition-all">
-              {isSavedToSchedule
-                ? "Đã lưu địa điểm vào lịch trình ẩm thực của bạn!"
-                : "Đã gỡ khỏi lịch trình."}
+          {toastMessage && (
+            <div className="mt-3 rounded-xl border border-[#1E293B] bg-slate-900 text-white px-3.5 py-2.5 text-xs text-center font-bold shadow-[1.5px_1.5px_0px_#1E293B] transition-all animate-fade-in">
+              {toastMessage}
             </div>
           )}
         </div>
@@ -210,6 +325,14 @@ export default function ModernPlaceDetailSidebar({
           </p>
         </div>
       </div>
+
+      {/* Modal Thêm Vào Lịch Trình */}
+      <AddToScheduleModal
+        isOpen={isScheduleModalOpen}
+        onClose={() => setIsScheduleModalOpen(false)}
+        place={place}
+        onSuccess={handleScheduleSuccess}
+      />
     </aside>
   )
 }
