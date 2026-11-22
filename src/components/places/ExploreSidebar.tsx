@@ -520,6 +520,9 @@ export default function ExploreSidebar({
             { id: "ca-phe", label: "Cà phê" },
             { id: "nha-hang", label: "Nhà hàng" },
             { id: "via-he", label: "Quán vỉa hè" },
+            { id: "rap-phim", label: "Rạp chiếu phim 🎬" },
+            { id: "to-hop-giai-tri", label: "Tổ hợp giải trí 🎳" },
+            { id: "workshop", label: "Workshop & Sáng tạo 🎨" },
             { id: "khac", label: "Khác" },
           ].map((item) => (
             <label

@@ -11,7 +11,15 @@ export interface ExplorePlace {
   tags: string[]
   description: string
   image: string
-  categoryType: "quan-an" | "ca-phe" | "nha-hang" | "via-he" | "khac"
+  categoryType:
+    | "quan-an"
+    | "ca-phe"
+    | "nha-hang"
+    | "via-he"
+    | "rap-phim"
+    | "to-hop-giai-tri"
+    | "workshop"
+    | "khac"
   priceRange: "duoi-100k" | "100k-200k" | "200k-300k" | "tren-300k"
   priceText: string
   latitude?: number
