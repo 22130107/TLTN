@@ -7,7 +7,7 @@ compatibility_flags = ["nodejs_compat"]
 [[d1_databases]]
 binding = "CHAT_DB"
 database_name = "hyun-couple-chat"
-database_id = "local-d1-placeholder"
+database_id = "edb6e3c1-5a69-429c-a2ee-e224a683c5d5"
 
 [vars]
 ENVIRONMENT = "production"
