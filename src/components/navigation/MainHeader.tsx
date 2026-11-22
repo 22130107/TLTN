@@ -75,17 +75,17 @@ export default function MainHeader({ activeTab = "home" }: MainHeaderProps) {
   ]
 
   return (
-    <header className="sticky top-0 z-50 w-full bg-[#fdefdf]/95 backdrop-blur-md transition-all">
-      <div className="mx-auto flex h-20 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
+    <header className="sticky top-0 z-50 w-full bg-[#fdefdf]/95 backdrop-blur-md transition-all pt-[env(safe-area-inset-top,0px)] shadow-xs">
+      <div className="mx-auto flex h-14 sm:h-16 lg:h-20 max-w-7xl items-center justify-between px-3 sm:px-6 lg:px-8">
         {}
-        <Link href="/" className="flex items-center gap-2 shrink-0 py-2">
+        <Link href="/" className="flex items-center gap-2 shrink-0 py-1 sm:py-2">
           <Image
             src="/img/logo.png"
             alt="hyun - Ăn ngon, gặp nhau, thêm yêu"
             width={180}
             height={56}
             priority
-            className="h-12 sm:h-14 w-auto object-contain"
+            className="h-8 sm:h-10 lg:h-14 w-auto object-contain"
           />
         </Link>
 
@@ -154,7 +154,7 @@ export default function MainHeader({ activeTab = "home" }: MainHeaderProps) {
               <button
                 type="button"
                 onClick={() => setProfileMenuOpen(!profileMenuOpen)}
-                className="flex size-10 sm:size-11 items-center justify-center rounded-full border border-[#1E293B] bg-white text-[#1E293B] shadow-[1px_1px_0px_#1E293B] hover:border-[#FF5376] transition-all overflow-hidden cursor-pointer focus:outline-none"
+                className="flex size-8.5 sm:size-10 lg:size-11 items-center justify-center rounded-full border border-[#1E293B] bg-white text-[#1E293B] shadow-[1px_1px_0px_#1E293B] hover:border-[#FF5376] transition-all overflow-hidden cursor-pointer focus:outline-none"
                 aria-label="Tài khoản cá nhân"
                 aria-expanded={profileMenuOpen}
               >
@@ -322,12 +322,12 @@ export default function MainHeader({ activeTab = "home" }: MainHeaderProps) {
           <button
             type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className="flex size-10 items-center justify-center rounded-full border border-[#ebd2bd] bg-white text-[#1E3A5F] lg:hidden"
+            className="flex size-8.5 sm:size-10 items-center justify-center rounded-full border border-[#ebd2bd] bg-white text-[#1E3A5F] lg:hidden"
             aria-label="Mở menu điều hướng"
           >
             {mobileMenuOpen ? (
               <svg
-                className="size-5"
+                className="size-4.5 sm:size-5"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -340,7 +340,7 @@ export default function MainHeader({ activeTab = "home" }: MainHeaderProps) {
               </svg>
             ) : (
               <svg
-                className="size-5"
+                className="size-4.5 sm:size-5"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -363,7 +363,7 @@ export default function MainHeader({ activeTab = "home" }: MainHeaderProps) {
           {}
           <form
             onSubmit={handleSearchSubmit}
-            className="mb-4 flex items-center gap-2 rounded-full border border-[#ebd2bd] bg-white px-4 py-2.5 sm:hidden"
+            className="mb-4 flex items-center gap-2 rounded-full border border-[#ebd2bd] bg-white px-4 py-2 sm:hidden"
           >
             <svg
               className="size-4 shrink-0 text-[#1E3A5F]"
@@ -383,7 +383,7 @@ export default function MainHeader({ activeTab = "home" }: MainHeaderProps) {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Tìm nhà hàng, món ăn, khu vực..."
-              className="w-full bg-transparent text-sm text-[#1E3A5F] placeholder-[#8E9DAE] outline-none"
+              className="w-full bg-transparent text-base text-[#1E3A5F] placeholder-[#8E9DAE] outline-none"
             />
           </form>
 

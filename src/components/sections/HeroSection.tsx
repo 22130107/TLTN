@@ -72,7 +72,7 @@ function HeroSearchTab({ isMobile = false }: { isMobile?: boolean }) {
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder="Bạn muốn ăn gì hôm nay?"
-          className="min-w-0 flex-1 bg-transparent text-[#1E3A5F] placeholder:text-[#8C9AA8] text-xs sm:text-sm lg:text-[15px] font-normal focus:outline-none"
+          className="min-w-0 flex-1 bg-transparent text-[#1E3A5F] placeholder:text-[#8C9AA8] text-base sm:text-sm lg:text-[15px] font-normal focus:outline-none"
         />
 
         <button
