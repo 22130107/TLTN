@@ -67,26 +67,15 @@ export default function ModernPlaceDetailContent({
         </div>
       </div>
 
-      {/* 3. Signature Menu / Services Section */}
+      {/* 3. Signature Menu Section */}
       <div className="rounded-2xl border border-[#1E293B] bg-white p-6 sm:p-7 shadow-[2px_2px_0px_#1E293B]">
         <div className="flex items-center justify-between mb-5">
           <div className="flex items-center gap-3">
             <span className="flex size-9 items-center justify-center rounded-xl bg-amber-50 border border-[#1E293B] text-base shadow-[1.5px_1.5px_0px_#1E293B]">
-              {place.categoryId === "rap-phim"
-                ? "🎬"
-                : place.categoryId === "to-hop-giai-tri"
-                  ? "🎳"
-                  : place.categoryId === "workshop"
-                    ? "🎨"
-                    : "🥢"}
+              🥢
             </span>
             <h2 className="text-lg sm:text-xl font-black text-[#1E293B]">
-              {place.categoryId === "rap-phim"
-                ? "Bảng Giá Vé & Combo Bắp Nước"
-                : place.categoryId === "to-hop-giai-tri" ||
-                    place.categoryId === "workshop"
-                  ? "Bảng Giá Dịch Vụ & Trải Nghiệm"
-                  : "Thực Đơn Món Ngon Nổi Bật"}
+              Thực Đơn Món Ngon Nổi Bật
             </h2>
           </div>
           <span className="text-xs font-extrabold text-[#FF5376] bg-rose-50 border border-[#1E293B] px-3 py-1 rounded-full shadow-[1.5px_1.5px_0px_#1E293B]">

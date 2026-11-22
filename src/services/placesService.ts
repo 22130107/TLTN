@@ -73,9 +73,6 @@ export function mapPlaceRowToExplore(p: PlaceRow): ExplorePlace {
     "ca-phe",
     "nha-hang",
     "via-he",
-    "rap-phim",
-    "to-hop-giai-tri",
-    "workshop",
     "khac",
   ]
   const categoryType = validCategories.includes(
