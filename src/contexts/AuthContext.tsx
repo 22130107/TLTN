@@ -51,6 +51,7 @@ interface AuthContextType {
   showNotification: (notif: Omit<AuthNotification, "id">) => void
   dismissNotification: () => void
   signIn: (email: string, password: string) => Promise<{ error: Error | null }>
+  signInWithGoogle: () => Promise<{ error: Error | null }>
   signUp: (
     email: string,
     password: string,
@@ -93,25 +94,60 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setNotification(null)
   }, [])
 
-  const fetchProfile = useCallback(async (userId: string) => {
-    try {
-      const { data, error } = await supabase
-        .from("profiles")
-        .select("*")
-        .eq("id", userId)
-        .single()
+  const fetchProfile = useCallback(
+    async (userId: string, currentUser?: User | null) => {
+      try {
+        const { data, error } = await supabase
+          .from("profiles")
+          .select("*")
+          .eq("id", userId)
+          .single()
 
-      if (!error && data) {
-        setProfile(data as ProfileRow)
-      }
-    } catch {}
-  }, [])
+        if (!error && data) {
+          setProfile(data as ProfileRow)
+        } else if (
+          error &&
+          (error.code === "PGRST116" ||
+            error.message?.includes("multiple (or no) rows"))
+        ) {
+          const u = currentUser || (await supabase.auth.getUser()).data.user
+          if (u) {
+            const rawMeta = u.user_metadata || {}
+            const newProfile = {
+              id: u.id,
+              display_name:
+                rawMeta.full_name ||
+                rawMeta.name ||
+                u.email?.split("@")[0] ||
+                "Thực khách HYUN",
+              email: u.email,
+              avatar_url:
+                rawMeta.avatar_url ||
+                rawMeta.picture ||
+                "/img/profile-avatar.png",
+            }
+            const { data: inserted } = await supabase
+              .from("profiles")
+              .upsert(newProfile as never)
+              .select("*")
+              .single()
+
+            if (inserted) {
+              setProfile(inserted as ProfileRow)
+            }
+          }
+        }
+      } catch {}
+    },
+    [],
+  )
+
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session)
       setUser(session?.user ?? null)
       if (session?.user) {
-        fetchProfile(session.user.id)
+        fetchProfile(session.user.id, session.user)
       }
       setIsLoading(false)
     })
@@ -155,7 +191,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSession(session)
       setUser(session?.user ?? null)
       if (session?.user) {
-        await fetchProfile(session.user.id)
+        await fetchProfile(session.user.id, session.user)
         if (event === "SIGNED_IN") {
           setIsAuthModalOpen(false)
         }
@@ -195,6 +231,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           message: "Chào mừng bạn đã trở lại với HYUN.",
         })
       }
+      return { error: null }
+    } catch (err) {
+      return { error: err as Error }
+    }
+  }
+
+  const signInWithGoogle = async () => {
+    try {
+      const redirectUrl =
+        typeof window !== "undefined" ? window.location.origin : undefined
+
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo: redirectUrl,
+          queryParams: {
+            access_type: "offline",
+            prompt: "consent",
+          },
+        },
+      })
+      if (error) return { error }
       return { error: null }
     } catch (err) {
       return { error: err as Error }
@@ -335,6 +393,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         showNotification,
         dismissNotification,
         signIn,
+        signInWithGoogle,
         signUp,
         signOut,
         refreshProfile,

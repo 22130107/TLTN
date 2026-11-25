@@ -75,7 +75,7 @@ export default function MainHeader({ activeTab = "home" }: MainHeaderProps) {
   ]
 
   return (
-    <header className="sticky top-0 z-50 w-full bg-[#fdefdf]/95 backdrop-blur-md transition-all pt-[env(safe-area-inset-top,0px)] shadow-xs">
+    <header className="sticky top-0 z-50 w-full bg-[#fdefdf]/95 backdrop-blur-md transition-all pt-[env(safe-area-inset-top,0px)]">
       <div className="mx-auto flex h-14 sm:h-16 lg:h-20 max-w-7xl items-center justify-between px-3 sm:px-6 lg:px-8">
         {}
         <Link href="/" className="flex items-center gap-2 shrink-0 py-1 sm:py-2">

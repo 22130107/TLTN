@@ -116,6 +116,7 @@ async function getAuthenticatedUser(
 async function isCoupleParticipant(
   coupleId: string,
   userId: string,
+  authHeader?: string | null,
 ): Promise<boolean> {
   // 1. Kiểm tra trong bộ nhớ local fallback
   const c = memoryCouples.get(coupleId)
@@ -123,23 +124,28 @@ async function isCoupleParticipant(
     return true
   }
 
-  // 2. Kiểm tra trong Supabase DB
-  if (isSupabaseConfigured) {
-    try {
-      const serverSupabase = createServerClient()
-      const { data, error } = await serverSupabase
-        .from("couples")
-        .select("id")
-        .eq("id", coupleId)
-        .or(`user_1.eq.${userId},user_2.eq.${userId}`)
-        .limit(1)
-
-      if (!error && data && data.length > 0) {
+  // 2. Kiểm tra qua Cloudflare Worker (nơi lưu trữ couples trong D1 thực tế)
+  try {
+    const workerRes = await forwardToWorker(
+      `/api/couple/status?userId=${encodeURIComponent(userId)}`,
+      "GET",
+      undefined,
+      authHeader,
+    )
+    if (workerRes.ok && workerRes.data?.success) {
+      const activeCouple = workerRes.data.couple
+      if (
+        activeCouple &&
+        (activeCouple.id === coupleId ||
+          activeCouple.user_1 === userId ||
+          activeCouple.user_2 === userId)
+      ) {
+        memoryCouples.set(coupleId, activeCouple)
         return true
       }
-    } catch {
-      return false
     }
+  } catch (err) {
+    console.warn("[isCoupleParticipant] Cloudflare check error:", err)
   }
 
   return false
@@ -367,7 +373,11 @@ export async function GET(
 
     // IDOR Protection: Kiểm tra quyền thành viên cặp đôi
     if (authUser) {
-      const isMember = await isCoupleParticipant(coupleId, authUser.id)
+      const isMember = await isCoupleParticipant(
+        coupleId,
+        authUser.id,
+        req.headers.get("authorization"),
+      )
       if (!isMember) {
         return NextResponse.json(
           {
@@ -632,7 +642,11 @@ export async function POST(
 
     // IDOR Protection: Chỉ thành viên của cặp đôi mới có quyền hủy kết đôi
     if (authUser) {
-      const isMember = await isCoupleParticipant(coupleId, authUser.id)
+      const isMember = await isCoupleParticipant(
+        coupleId,
+        authUser.id,
+        req.headers.get("authorization"),
+      )
       if (!isMember) {
         return NextResponse.json(
           {
@@ -676,7 +690,11 @@ export async function POST(
     }
 
     if (authUser) {
-      const isMember = await isCoupleParticipant(coupleId, authUser.id)
+      const isMember = await isCoupleParticipant(
+        coupleId,
+        authUser.id,
+        req.headers.get("authorization"),
+      )
       if (!isMember) {
         return NextResponse.json(
           {
@@ -721,7 +739,11 @@ export async function POST(
 
     // IDOR & Spoofing Protection: Chỉ thành viên cặp đôi mới được gửi tin nhắn vào phòng chat
     if (authUser) {
-      const isMember = await isCoupleParticipant(coupleId, authUser.id)
+      const isMember = await isCoupleParticipant(
+        coupleId,
+        authUser.id,
+        req.headers.get("authorization"),
+      )
       if (!isMember) {
         return NextResponse.json(
           {

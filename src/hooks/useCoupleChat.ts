@@ -17,8 +17,40 @@ interface UseCoupleChatOptions {
   wsUrl?: string
 }
 
+const STORAGE_KEY_PREFIX = "hyun_couple_messages_"
+
 /**
- * Trợ thủ hợp nhất và khử trùng lặp tin nhắn (kể cả tin optimistic và tin từ DB)
+ * Đọc dữ liệu tin nhắn từ bộ nhớ máy khách (localStorage) như Zalo
+ */
+function loadLocalMessages(coupleId: string): CoupleMessage[] {
+  if (typeof window === "undefined") return []
+  try {
+    const raw = localStorage.getItem(`${STORAGE_KEY_PREFIX}${coupleId}`)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Lưu dữ liệu tin nhắn vào máy khách (localStorage)
+ */
+function saveLocalMessages(coupleId: string, messages: CoupleMessage[]): void {
+  if (typeof window === "undefined") return
+  try {
+    // Lưu tối đa 300 tin nhắn gần nhất trên máy khách
+    const recent = messages.slice(-300)
+    localStorage.setItem(
+      `${STORAGE_KEY_PREFIX}${coupleId}`,
+      JSON.stringify(recent),
+    )
+  } catch {}
+}
+
+/**
+ * Trợ thủ hợp nhất và khử trùng lặp tin nhắn
  */
 function mergeMessages(
   prev: CoupleMessage[],
@@ -34,7 +66,7 @@ function mergeMessages(
       continue
     }
 
-    // 2. Khớp tin nhắn Optimistic tạm thời với tin nhắn chính thức từ DB
+    // 2. Khớp tin nhắn Optimistic tạm thời với tin nhắn từ DB
     const optIndex = result.findIndex(
       (m) =>
         (m.id.startsWith("opt-") || m.id.startsWith("local-")) &&
@@ -47,7 +79,7 @@ function mergeMessages(
             (typeof newMsg.created_at === "number"
               ? newMsg.created_at
               : new Date(newMsg.created_at).getTime()),
-        ) < 10000,
+        ) < 15000,
     )
 
     if (optIndex !== -1) {
@@ -79,7 +111,14 @@ export function useCoupleChat(
   userId: string | undefined,
   options?: UseCoupleChatOptions,
 ) {
-  const [messages, setMessages] = useState<CoupleMessage[]>([])
+  // Khởi tạo tin nhắn ngay lập tức từ bộ nhớ máy khách (0ms latency như Zalo)
+  const [messages, setMessages] = useState<CoupleMessage[]>(() => {
+    if (coupleId) {
+      return loadLocalMessages(coupleId)
+    }
+    return []
+  })
+
   const [isConnected, setIsConnected] = useState<boolean>(false)
   const [partnerOnline, setPartnerOnline] = useState<boolean>(false)
   const [partnerTyping, setPartnerTyping] = useState<boolean>(false)
@@ -100,7 +139,63 @@ export function useCoupleChat(
       ? "ws://127.0.0.1:8787"
       : "wss://hyun-couple-chat-worker.hyundate.workers.dev")
 
-  // 1. Kênh Supabase Realtime (Broadcast & Presence toàn cầu tức thì)
+  // Nạp tin nhắn từ máy khách khi coupleId thay đổi
+  useEffect(() => {
+    if (coupleId) {
+      const local = loadLocalMessages(coupleId)
+      if (local.length > 0) {
+        setMessages(local)
+      }
+    }
+  }, [coupleId])
+
+  // Tự động lưu tin nhắn vào máy khách (localStorage) mỗi khi có thay đổi
+  useEffect(() => {
+    if (coupleId && messages.length > 0) {
+      saveLocalMessages(coupleId, messages)
+    }
+  }, [coupleId, messages])
+
+  // 1. Kênh BroadcastChannel đồng bộ 0ms giữa các tab / cửa sổ trên cùng máy khách
+  useEffect(() => {
+    if (
+      !coupleId ||
+      typeof window === "undefined" ||
+      !("BroadcastChannel" in window)
+    )
+      return
+
+    const bc = new BroadcastChannel(`hyun_couple_chat_${coupleId}`)
+
+    bc.onmessage = (event) => {
+      const data = event.data
+      if (!data || !isMountedRef.current) return
+
+      if (data.type === "new_message" && data.message) {
+        setMessages((prev) => mergeMessages(prev, [data.message]))
+      } else if (data.type === "typing") {
+        if (data.userId !== userId) {
+          setPartnerTyping(Boolean(data.isTyping))
+          if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current)
+          if (data.isTyping) {
+            typingTimeoutRef.current = setTimeout(() => {
+              if (isMountedRef.current) setPartnerTyping(false)
+            }, 3000)
+          }
+        }
+      } else if (data.type === "heart") {
+        if (data.senderId !== userId) {
+          setHeartReceivedTimestamp(Date.now())
+        }
+      }
+    }
+
+    return () => {
+      bc.close()
+    }
+  }, [coupleId, userId])
+
+  // 2. Kênh Supabase Realtime (Broadcast & Presence toàn cầu tức thì giữa các thiết bị)
   useEffect(() => {
     isMountedRef.current = true
     if (!coupleId || !userId) return
@@ -169,7 +264,7 @@ export function useCoupleChat(
     }
   }, [coupleId, userId])
 
-  // 2. Kênh Cloudflare WebSocket dự phòng
+  // 3. Kênh Cloudflare WebSocket dự phòng
   const connectCloudflareWs = useCallback(() => {
     if (!coupleId || !userId) return
     if (socketRef.current) {
@@ -252,7 +347,7 @@ export function useCoupleChat(
       }
 
       ws.onerror = () => {
-        // Tự động bỏ qua lỗi ngầm nếu Cloudflare WS không khả dụng
+        // Tự động bỏ qua lỗi ngầm
       }
     } catch {}
   }, [baseWsUrl, coupleId, userId])
@@ -268,7 +363,7 @@ export function useCoupleChat(
     }
   }, [connectCloudflareWs])
 
-  // 3. Cơ chế đồng bộ tin nhắn qua HTTP định kỳ (Polling Fallback & Window Focus)
+  // 4. Đồng bộ định kỳ với cơ sở dữ liệu ngầm (Polling Fallback mỗi 2.5s & Focus Sync)
   useEffect(() => {
     if (!coupleId) return
 
@@ -284,13 +379,13 @@ export function useCoupleChat(
       } catch {}
     }
 
-    // Tải tin nhắn ban đầu ngay khi mount
+    // Tải tin nhắn ngầm ban đầu
     syncMessages()
 
-    // Kiểm tra định kỳ mỗi 3.5 giây đảm bảo không bỏ sót tin nhắn
-    const intervalId = setInterval(syncMessages, 3500)
+    // Đồng bộ mỗi 2.5 giây khi tab đang mở
+    const intervalId = setInterval(syncMessages, 2500)
 
-    // Đồng bộ tức thì khi người dùng quay lại tab trình duyệt
+    // Đồng bộ ngay lập tức khi người dùng quay lại tab
     const handleFocus = () => {
       syncMessages()
     }
@@ -311,7 +406,7 @@ export function useCoupleChat(
     }
   }, [])
 
-  // Gửi tin nhắn tức thì (Optimistic + Realtime Broadcast + HTTP Persistence)
+  // Gửi tin nhắn tức thì (Optimistic + LocalStorage + Realtime Broadcast + HTTP Persistence)
   const sendMessage = useCallback(
     async (text: string) => {
       const trimmed = text.trim()
@@ -328,19 +423,30 @@ export function useCoupleChat(
         created_at: Date.now(),
       }
 
-      // 1. Cập nhật giao diện người gửi tức thì (không cần đợi mạng)
+      // 1. Cập nhật state & lưu ngay vào máy khách (0ms)
       setMessages((prev) => mergeMessages(prev, [optimisticMsg]))
 
-      // 2. Phát sóng tức thì đến đối phương qua Supabase Realtime (< 50ms)
-      if (supabaseChannelRef.current) {
-        supabaseChannelRef.current.send({
-          type: "broadcast",
-          event: "new_message",
-          payload: { message: optimisticMsg },
-        })
+      // 2. Đồng bộ tức thì giữa các tab cùng trình duyệt qua BroadcastChannel
+      if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+        try {
+          const bc = new BroadcastChannel(`hyun_couple_chat_${coupleId}`)
+          bc.postMessage({ type: "new_message", message: optimisticMsg })
+          bc.close()
+        } catch {}
       }
 
-      // 3. Gửi thêm qua Cloudflare WS nếu đang kết nối
+      // 3. Phát sóng Supabase Realtime tức thì đến thiết bị của người nhận (< 50ms)
+      if (supabaseChannelRef.current) {
+        try {
+          supabaseChannelRef.current.send({
+            type: "broadcast",
+            event: "new_message",
+            payload: { message: optimisticMsg },
+          })
+        } catch {}
+      }
+
+      // 4. Gửi thêm qua Cloudflare WS nếu đang kết nối
       if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
         try {
           const clientAction: WsClientAction = {
@@ -354,7 +460,7 @@ export function useCoupleChat(
         } catch {}
       }
 
-      // 4. Lưu bền vững vào cơ sở dữ liệu qua HTTP API
+      // 5. Lưu bền vững vào cơ sở dữ liệu qua HTTP API
       try {
         const res = await sendCoupleMessageHttp(
           coupleId,
@@ -377,12 +483,22 @@ export function useCoupleChat(
     (isTyping: boolean) => {
       if (!coupleId || !userId) return
 
+      if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+        try {
+          const bc = new BroadcastChannel(`hyun_couple_chat_${coupleId}`)
+          bc.postMessage({ type: "typing", userId, isTyping })
+          bc.close()
+        } catch {}
+      }
+
       if (supabaseChannelRef.current) {
-        supabaseChannelRef.current.send({
-          type: "broadcast",
-          event: "typing",
-          payload: { userId, isTyping },
-        })
+        try {
+          supabaseChannelRef.current.send({
+            type: "broadcast",
+            event: "typing",
+            payload: { userId, isTyping },
+          })
+        } catch {}
       }
 
       if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
@@ -419,17 +535,28 @@ export function useCoupleChat(
 
     setMessages((prev) => mergeMessages(prev, [heartMsg]))
 
+    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+      try {
+        const bc = new BroadcastChannel(`hyun_couple_chat_${coupleId}`)
+        bc.postMessage({ type: "heart", senderId: userId })
+        bc.postMessage({ type: "new_message", message: heartMsg })
+        bc.close()
+      } catch {}
+    }
+
     if (supabaseChannelRef.current) {
-      supabaseChannelRef.current.send({
-        type: "broadcast",
-        event: "heart_received",
-        payload: { senderId: userId },
-      })
-      supabaseChannelRef.current.send({
-        type: "broadcast",
-        event: "new_message",
-        payload: { message: heartMsg },
-      })
+      try {
+        supabaseChannelRef.current.send({
+          type: "broadcast",
+          event: "heart_received",
+          payload: { senderId: userId },
+        })
+        supabaseChannelRef.current.send({
+          type: "broadcast",
+          event: "new_message",
+          payload: { message: heartMsg },
+        })
+      } catch {}
     }
 
     if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
