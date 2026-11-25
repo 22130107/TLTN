@@ -1,30 +1,5 @@
 "use client"
 
-// Cloudflare WebSocket URL (Local dev fallback to ws://127.0.0.1:8787)
-
-// Clean up existing socket
-// ignore
-// Gửi lệnh join phòng tới Cloudflare Worker
-// 50-100 tin nhắn gần nhất từ Cloudflare D1 / Worker Cache
-// Tự động kết nối lại sau 2.5s
-
-// Fetch initial message history via HTTP
-
-/**
- * Gửi tin nhắn qua Cloudflare WebSocket (kèm HTTP fallback)
- */
-// Optimistic preview & HTTP fallback
-
-// Send via HTTP fallback
-
-/**
- * Báo trạng thái gõ phím
- */
-
-/**
- * Bắn tim nhanh (Heart Ping kèm HTTP fallback)
- */
-
 import { useState, useEffect, useRef, useCallback } from "react"
 import type {
   CoupleMessage,
@@ -35,9 +10,68 @@ import {
   fetchCoupleMessages,
   sendCoupleMessageHttp,
 } from "@/services/coupleService"
+import { supabase } from "@/lib/supabase/client"
+import type { RealtimeChannel } from "@supabase/supabase-js"
 
 interface UseCoupleChatOptions {
   wsUrl?: string
+}
+
+/**
+ * Trợ thủ hợp nhất và khử trùng lặp tin nhắn (kể cả tin optimistic và tin từ DB)
+ */
+function mergeMessages(
+  prev: CoupleMessage[],
+  incoming: CoupleMessage[],
+): CoupleMessage[] {
+  const result = [...prev]
+
+  for (const newMsg of incoming) {
+    // 1. Trùng lặp ID tuyệt đối
+    const existingIndex = result.findIndex((m) => m.id === newMsg.id)
+    if (existingIndex !== -1) {
+      result[existingIndex] = { ...result[existingIndex], ...newMsg }
+      continue
+    }
+
+    // 2. Khớp tin nhắn Optimistic tạm thời với tin nhắn chính thức từ DB
+    const optIndex = result.findIndex(
+      (m) =>
+        (m.id.startsWith("opt-") || m.id.startsWith("local-")) &&
+        m.sender_id === newMsg.sender_id &&
+        m.text === newMsg.text &&
+        Math.abs(
+          (typeof m.created_at === "number"
+            ? m.created_at
+            : new Date(m.created_at).getTime()) -
+            (typeof newMsg.created_at === "number"
+              ? newMsg.created_at
+              : new Date(newMsg.created_at).getTime()),
+        ) < 10000,
+    )
+
+    if (optIndex !== -1) {
+      result[optIndex] = newMsg
+      continue
+    }
+
+    result.push(newMsg)
+  }
+
+  // Sắp xếp theo thứ tự thời gian tăng dần
+  result.sort((a, b) => {
+    const timeA =
+      typeof a.created_at === "number"
+        ? a.created_at
+        : new Date(a.created_at).getTime()
+    const timeB =
+      typeof b.created_at === "number"
+        ? b.created_at
+        : new Date(b.created_at).getTime()
+    return timeA - timeB
+  })
+
+  return result
 }
 
 export function useCoupleChat(
@@ -53,25 +87,95 @@ export function useCoupleChat(
     useState<number | null>(null)
 
   const socketRef = useRef<WebSocket | null>(null)
+  const supabaseChannelRef = useRef<RealtimeChannel | null>(null)
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null)
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null)
   const isMountedRef = useRef<boolean>(true)
+
   const baseWsUrl =
     options?.wsUrl ||
     process.env.NEXT_PUBLIC_CF_CHAT_WS_URL ||
-    (typeof window !==
-      "undefined" &&
-    window.location.hostname ===
-      "localhost"
+    (typeof window !== "undefined" &&
+    window.location.hostname === "localhost"
       ? "ws://127.0.0.1:8787"
-      : "wss://chat.minkura.workers.dev")
+      : "wss://hyun-couple-chat-worker.hyundate.workers.dev")
 
-  const connect = useCallback(() => {
+  // 1. Kênh Supabase Realtime (Broadcast & Presence toàn cầu tức thì)
+  useEffect(() => {
+    isMountedRef.current = true
+    if (!coupleId || !userId) return
+
+    const channel = supabase.channel(`couple-chat:${coupleId}`, {
+      config: {
+        broadcast: { self: false },
+        presence: { key: userId },
+      },
+    })
+    supabaseChannelRef.current = channel
+
+    channel
+      .on("broadcast", { event: "new_message" }, ({ payload }) => {
+        if (!isMountedRef.current || !payload?.message) return
+        setMessages((prev) => mergeMessages(prev, [payload.message]))
+      })
+      .on("broadcast", { event: "typing" }, ({ payload }) => {
+        if (!isMountedRef.current) return
+        if (payload?.userId && payload.userId !== userId) {
+          setPartnerTyping(Boolean(payload.isTyping))
+          if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current)
+          if (payload.isTyping) {
+            typingTimeoutRef.current = setTimeout(() => {
+              if (isMountedRef.current) setPartnerTyping(false)
+            }, 3000)
+          }
+        }
+      })
+      .on("broadcast", { event: "heart_received" }, ({ payload }) => {
+        if (!isMountedRef.current) return
+        if (payload?.senderId && payload.senderId !== userId) {
+          setHeartReceivedTimestamp(Date.now())
+        }
+      })
+      .on("presence", { event: "sync" }, () => {
+        if (!isMountedRef.current) return
+        const state = channel.presenceState()
+        let isPartnerFound = false
+        for (const key of Object.keys(state)) {
+          if (key !== userId) {
+            isPartnerFound = true
+            break
+          }
+          const presences = state[key] as Array<{ userId?: string }>
+          if (presences.some((p) => p.userId && p.userId !== userId)) {
+            isPartnerFound = true
+            break
+          }
+        }
+        setPartnerOnline(isPartnerFound)
+      })
+
+    channel.subscribe(async (status) => {
+      if (status === "SUBSCRIBED" && isMountedRef.current) {
+        setIsConnected(true)
+        try {
+          await channel.track({ userId, onlineAt: Date.now() })
+        } catch {}
+      }
+    })
+
+    return () => {
+      supabaseChannelRef.current = null
+      supabase.removeChannel(channel)
+    }
+  }, [coupleId, userId])
+
+  // 2. Kênh Cloudflare WebSocket dự phòng
+  const connectCloudflareWs = useCallback(() => {
     if (!coupleId || !userId) return
     if (socketRef.current) {
       try {
         socketRef.current.close()
-      } catch (e) {}
+      } catch {}
       socketRef.current = null
     }
 
@@ -97,32 +201,17 @@ export function useCoupleChat(
           const data = JSON.parse(event.data) as WsServerEvent
           switch (data.type) {
             case "history": {
-              setMessages(
-                data.messages ||
-                  [],
-              )
+              if (data.messages && data.messages.length > 0) {
+                setMessages((prev) => mergeMessages(prev, data.messages))
+              }
               break
             }
             case "new_message": {
-              setMessages((prev) => {
-                if (
-                  prev.some(
-                    (m) =>
-                      m.id ===
-                      data.message.id,
-                  )
-                ) {
-                  return prev
-                }
-                return [...prev, data.message]
-              })
+              setMessages((prev) => mergeMessages(prev, [data.message]))
               break
             }
             case "typing": {
-              if (
-                data.userId !==
-                userId
-              ) {
+              if (data.userId !== userId) {
                 setPartnerTyping(data.isTyping)
                 if (typingTimeoutRef.current) {
                   clearTimeout(typingTimeoutRef.current)
@@ -138,148 +227,229 @@ export function useCoupleChat(
               break
             }
             case "partner_status": {
-              setPartnerOnline(data.isOnline)
+              setPartnerOnline((prev) => prev || data.isOnline)
               break
             }
             case "heart_received": {
-              if (
-                data.senderId !==
-                userId
-              ) {
+              if (data.senderId !== userId) {
                 setHeartReceivedTimestamp(Date.now())
               }
               break
             }
           }
-        } catch (err) {
-          console.error("Lỗi khi đọc tin nhắn Cloudflare WS:", err)
-        }
+        } catch {}
       }
 
       ws.onclose = () => {
         if (!isMountedRef.current) return
-        setIsConnected(false)
-        setPartnerOnline(false)
         if (reconnectTimeoutRef.current)
           clearTimeout(reconnectTimeoutRef.current)
         reconnectTimeoutRef.current = setTimeout(() => {
           if (isMountedRef.current && coupleId && userId) {
-            connect()
+            connectCloudflareWs()
           }
-        }, 2500)
+        }, 3500)
       }
 
-      ws.onerror = (err) => {
-        console.warn("Cloudflare WebSocket cảnh báo kết nối:", err)
+      ws.onerror = () => {
+        // Tự động bỏ qua lỗi ngầm nếu Cloudflare WS không khả dụng
       }
-    } catch (err) {
-      console.warn("Khởi tạo Cloudflare WebSocket gặp lỗi:", err)
-    }
+    } catch {}
   }, [baseWsUrl, coupleId, userId])
 
   useEffect(() => {
-    isMountedRef.current = true
-    if (coupleId) {
-      fetchCoupleMessages(coupleId).then((history) => {
-        if (
-          isMountedRef.current &&
-          history.length >
-            0
-        ) {
-          setMessages((prev) => {
-            const map = new Map<string, CoupleMessage>()
-            for (const m of history) map.set(m.id, m)
-            for (const m of prev) map.set(m.id, m)
-            return Array.from(map.values())
-          })
-        }
-      })
-    }
-
-    connect()
+    connectCloudflareWs()
 
     return () => {
-      isMountedRef.current = false
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current)
-      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current)
       if (socketRef.current) {
         socketRef.current.close()
       }
     }
-  }, [connect, coupleId])
+  }, [connectCloudflareWs])
+
+  // 3. Cơ chế đồng bộ tin nhắn qua HTTP định kỳ (Polling Fallback & Window Focus)
+  useEffect(() => {
+    if (!coupleId) return
+
+    let isSubscribed = true
+
+    const syncMessages = async () => {
+      if (typeof document !== "undefined" && document.hidden) return
+      try {
+        const history = await fetchCoupleMessages(coupleId, 100)
+        if (isSubscribed && history && history.length > 0) {
+          setMessages((prev) => mergeMessages(prev, history))
+        }
+      } catch {}
+    }
+
+    // Tải tin nhắn ban đầu ngay khi mount
+    syncMessages()
+
+    // Kiểm tra định kỳ mỗi 3.5 giây đảm bảo không bỏ sót tin nhắn
+    const intervalId = setInterval(syncMessages, 3500)
+
+    // Đồng bộ tức thì khi người dùng quay lại tab trình duyệt
+    const handleFocus = () => {
+      syncMessages()
+    }
+    window.addEventListener("focus", handleFocus)
+
+    return () => {
+      isSubscribed = false
+      clearInterval(intervalId)
+      window.removeEventListener("focus", handleFocus)
+    }
+  }, [coupleId])
+
+  // Dọn dẹp chung khi unmount
+  useEffect(() => {
+    return () => {
+      isMountedRef.current = false
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current)
+    }
+  }, [])
+
+  // Gửi tin nhắn tức thì (Optimistic + Realtime Broadcast + HTTP Persistence)
   const sendMessage = useCallback(
-    (text: string) => {
+    async (text: string) => {
       const trimmed = text.trim()
       if (!trimmed || !coupleId || !userId) return
 
-      const clientAction: WsClientAction = {
-        type: "message",
-        coupleId,
-        senderId: userId,
+      const optId = `opt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`
+      const optimisticMsg: CoupleMessage = {
+        id: optId,
+        couple_id: coupleId,
+        sender_id: userId,
         text: trimmed,
-        msgType: "text",
+        type: "text",
+        status: "sent",
+        created_at: Date.now(),
       }
 
-      if (
-        socketRef.current &&
-        socketRef.current.readyState ===
-          WebSocket.OPEN
-      ) {
-        socketRef.current.send(JSON.stringify(clientAction))
-      } else {
-        const optimisticMsg: CoupleMessage = {
-          id: `local-${Date.now()}`,
-          couple_id: coupleId,
-          sender_id: userId,
-          text: trimmed,
-          type: "text",
-          status: "sent",
-          created_at: Date.now(),
-        }
-        setMessages((prev) => [...prev, optimisticMsg])
-        sendCoupleMessageHttp(coupleId, userId, trimmed, "text").catch(
-          (err) => {
-            console.warn("HTTP message fallback warning:", err)
-          },
+      // 1. Cập nhật giao diện người gửi tức thì (không cần đợi mạng)
+      setMessages((prev) => mergeMessages(prev, [optimisticMsg]))
+
+      // 2. Phát sóng tức thì đến đối phương qua Supabase Realtime (< 50ms)
+      if (supabaseChannelRef.current) {
+        supabaseChannelRef.current.send({
+          type: "broadcast",
+          event: "new_message",
+          payload: { message: optimisticMsg },
+        })
+      }
+
+      // 3. Gửi thêm qua Cloudflare WS nếu đang kết nối
+      if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
+        try {
+          const clientAction: WsClientAction = {
+            type: "message",
+            coupleId,
+            senderId: userId,
+            text: trimmed,
+            msgType: "text",
+          }
+          socketRef.current.send(JSON.stringify(clientAction))
+        } catch {}
+      }
+
+      // 4. Lưu bền vững vào cơ sở dữ liệu qua HTTP API
+      try {
+        const res = await sendCoupleMessageHttp(
+          coupleId,
+          userId,
+          trimmed,
+          "text",
         )
+        if (res.success && res.message && isMountedRef.current) {
+          setMessages((prev) => mergeMessages(prev, [res.message!]))
+        }
+      } catch (err) {
+        console.warn("HTTP message persistence warning:", err)
       }
     },
     [coupleId, userId],
   )
+
+  // Báo trạng thái đang soạn tin nhắn
   const sendTyping = useCallback(
     (isTyping: boolean) => {
       if (!coupleId || !userId) return
-      if (
-        socketRef.current &&
-        socketRef.current.readyState === WebSocket.OPEN
-      ) {
-        const typingAction: WsClientAction = {
-          type: "typing",
-          coupleId,
-          userId,
-          isTyping,
-        }
-        socketRef.current.send(JSON.stringify(typingAction))
+
+      if (supabaseChannelRef.current) {
+        supabaseChannelRef.current.send({
+          type: "broadcast",
+          event: "typing",
+          payload: { userId, isTyping },
+        })
+      }
+
+      if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
+        try {
+          const typingAction: WsClientAction = {
+            type: "typing",
+            coupleId,
+            userId,
+            isTyping,
+          }
+          socketRef.current.send(JSON.stringify(typingAction))
+        } catch {}
       }
     },
     [coupleId, userId],
   )
-  const sendHeart = useCallback(() => {
+
+  // Bắn tim tức thì (Heart Ping)
+  const sendHeart = useCallback(async () => {
     if (!coupleId || !userId) return
 
     setHeartReceivedTimestamp(Date.now())
 
-    if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
-      const heartAction: WsClientAction = {
-        type: "heart_ping",
-        coupleId,
-        senderId: userId,
-      }
-      socketRef.current.send(JSON.stringify(heartAction))
-    } else {
-      sendCoupleMessageHttp(coupleId, userId, "❤️", "heart").catch((err) => {
-        console.warn("HTTP heart fallback warning:", err)
+    const optId = `opt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`
+    const heartMsg: CoupleMessage = {
+      id: optId,
+      couple_id: coupleId,
+      sender_id: userId,
+      text: "❤️",
+      type: "heart",
+      status: "sent",
+      created_at: Date.now(),
+    }
+
+    setMessages((prev) => mergeMessages(prev, [heartMsg]))
+
+    if (supabaseChannelRef.current) {
+      supabaseChannelRef.current.send({
+        type: "broadcast",
+        event: "heart_received",
+        payload: { senderId: userId },
       })
+      supabaseChannelRef.current.send({
+        type: "broadcast",
+        event: "new_message",
+        payload: { message: heartMsg },
+      })
+    }
+
+    if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
+      try {
+        const heartAction: WsClientAction = {
+          type: "heart_ping",
+          coupleId,
+          senderId: userId,
+        }
+        socketRef.current.send(JSON.stringify(heartAction))
+      } catch {}
+    }
+
+    try {
+      const res = await sendCoupleMessageHttp(coupleId, userId, "❤️", "heart")
+      if (res.success && res.message && isMountedRef.current) {
+        setMessages((prev) => mergeMessages(prev, [res.message!]))
+      }
+    } catch (err) {
+      console.warn("HTTP heart persistence warning:", err)
     }
   }, [coupleId, userId])
 

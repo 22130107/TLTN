@@ -322,7 +322,10 @@ export async function fetchCoupleMessages(
   try {
     const res = await fetch(
       `/api/couple/messages?coupleId=${encodeURIComponent(coupleId)}&limit=${limit}`,
-      { cache: "no-store" },
+      {
+        headers: await getAuthHeaders(),
+        cache: "no-store",
+      },
     )
     if (!res.ok) return []
     const data = await res.json()
