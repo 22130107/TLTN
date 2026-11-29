@@ -1,5 +1,7 @@
 export type VehicleType = "motorbike" | "car"
 
+export type DateTourVibe = "classic_combo" | "street_food" | "romantic_luxury"
+
 export interface TourOrigin {
   type: "current_gps" | "saved_home" | "custom_address"
   coordinate: { lat: number; lng: number }
@@ -23,6 +25,8 @@ export interface TourStop {
   coordinate: { lat: number; lng: number }
   category: string
   imageUrl?: string
+  priceRange?: string
+  estimatedCostPerPerson?: number
   selectedDishes: string[]
   customNotes?: string
   estimatedTimeMinutes: number
@@ -34,6 +38,11 @@ export interface TourVehicleConfig {
   passengerCount: number
   fuelConsumptionPer100km: number // 2.2L cho xe máy, 8.0L cho ô tô
   fuelPricePerLiter: number       // 23,000 VNĐ/L
+}
+
+export interface TourBudgetConfig {
+  totalBudget: number             // Ví dụ: 500,000 VNĐ
+  vibe: DateTourVibe
 }
 
 export interface TourRouteSegment {
@@ -50,6 +59,8 @@ export interface TourCalculationResult {
   totalDistanceKm: number
   totalDurationMinutes: number
   totalActivityMinutes: number
+  estimatedFoodCost: number
   estimatedFuelCost: number
+  totalEstimatedCost: number
   fullRoutePolyline: Array<[number, number]>
 }

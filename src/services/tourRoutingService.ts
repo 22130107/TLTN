@@ -286,8 +286,13 @@ export async function planFullTour(
     0,
   )
 
-  // 5. Tính toán tiền xăng
+  // 5. Tính toán tiền xăng và chi phí ăn uống ước tính
   const estimatedFuelCost = calculateFuelCost(totalDistanceKm, vehicleConfig)
+  const estimatedFoodCost = orderedStops.reduce((sum, s) => {
+    const costPerPerson = s.estimatedCostPerPerson || 65000
+    return sum + costPerPerson * (vehicleConfig.passengerCount || 2)
+  }, 0)
+  const totalEstimatedCost = estimatedFuelCost + estimatedFoodCost
 
   return {
     orderedStops,
@@ -295,7 +300,9 @@ export async function planFullTour(
     totalDistanceKm,
     totalDurationMinutes,
     totalActivityMinutes,
+    estimatedFoodCost,
     estimatedFuelCost,
+    totalEstimatedCost,
     fullRoutePolyline,
   }
 }
