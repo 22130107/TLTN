@@ -23,6 +23,7 @@ import {
 import type { User, Session } from "@supabase/supabase-js"
 import { supabase } from "@/lib/supabase/client"
 import type { ProfileRow } from "@/lib/supabase/types"
+import { saveUserLocation } from "@/utils/geolocation"
 
 export interface AuthNotification {
   id: string
@@ -104,7 +105,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           .single()
 
         if (!error && data) {
-          setProfile(data as ProfileRow)
+          const u = currentUser || (await supabase.auth.getUser()).data.user
+          const rawMeta = u?.user_metadata || {}
+          setProfile({
+            ...(data as ProfileRow),
+            location_name:
+              (data as any).location_name ||
+              rawMeta.location_name ||
+              "TP. Hồ Chí Minh",
+            latitude: (data as any).latitude ?? rawMeta.latitude ?? null,
+            longitude: (data as any).longitude ?? rawMeta.longitude ?? null,
+          })
         } else if (
           error &&
           (error.code === "PGRST116" ||
@@ -357,16 +368,58 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   ) => {
     if (!user) return { error: new Error("Chưa đăng nhập") }
     try {
+      const { latitude, longitude, location_name, ...dbProfileData } = updateData
+
+      // 1. Lưu thông tin vị trí vào user_metadata của Supabase Auth & LocalStorage
+      if (
+        latitude !== undefined ||
+        longitude !== undefined ||
+        location_name !== undefined
+      ) {
+        try {
+          await supabase.auth.updateUser({
+            data: {
+              ...(location_name !== undefined ? { location_name } : {}),
+              ...(latitude !== undefined ? { latitude } : {}),
+              ...(longitude !== undefined ? { longitude } : {}),
+            },
+          })
+        } catch {}
+
+        if (latitude && longitude) {
+          saveUserLocation({
+            lat: Number(latitude),
+            lng: Number(longitude),
+            addressName: location_name || "Vị trí đã lưu",
+            isGPS: true,
+          })
+        }
+      }
+
+      // 2. Cập nhật các cột thực tế của bảng profiles trong cơ sở dữ liệu
+      // Chỉ gửi các cột chắc chắn có trong bảng profiles: display_name, bio, phone, avatar_url
+      const dbPayload: Record<string, unknown> = {
+        updated_at: new Date().toISOString(),
+      }
+      if (dbProfileData.display_name !== undefined)
+        dbPayload.display_name = dbProfileData.display_name
+      if (dbProfileData.bio !== undefined)
+        dbPayload.bio = dbProfileData.bio
+      if (dbProfileData.phone !== undefined)
+        dbPayload.phone = dbProfileData.phone
+      if (dbProfileData.avatar_url !== undefined)
+        dbPayload.avatar_url = dbProfileData.avatar_url
+
       const { error } = await supabase
         .from("profiles")
-        .update({
-          ...updateData,
-          updated_at: new Date().toISOString(),
-        } as never)
+        .update(dbPayload as never)
         .eq("id", user.id)
 
       if (error) return { error }
-      await fetchProfile(user.id)
+
+      // 3. Cập nhật state profile ngay lập tức trong React context
+      setProfile((prev) => (prev ? { ...prev, ...updateData } : null))
+
       showNotification({
         type: "success",
         title: "Cập nhật thành công!",
