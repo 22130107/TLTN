@@ -11,12 +11,14 @@ import {
 import { createItinerary } from "@/services/itineraryClientService"
 import { createBatchSchedulesInDb } from "@/services/scheduleClientService"
 import { planFullTour } from "@/services/tourRoutingService"
+import { suggestTourByBudget } from "@/services/tourBudgetSuggester"
 import type {
   TourOrigin,
   LoverInfo,
   TourStop,
   TourVehicleConfig,
   TourCalculationResult,
+  DateTourVibe,
 } from "@/types/tourPlanner"
 import type { TourRouteMiniMapProps } from "./TourRouteMiniMap"
 
@@ -92,6 +94,12 @@ export default function SmartDateTourModal({
   const [selectedStops, setSelectedStops] = useState<TourStop[]>([])
   const [searchPlaceText, setSearchPlaceText] = useState("")
   const [selectedPlaceIdToAdd, setSelectedPlaceIdToAdd] = useState("")
+
+  // Trạng thái Đề xuất theo ngân sách (Budget Suggester)
+  const [budget, setBudget] = useState<number>(500000)
+  const [vibe, setVibe] = useState<DateTourVibe>("classic_combo")
+  const [shuffleSeed, setShuffleSeed] = useState<number>(0)
+  const [suggestionSummary, setSuggestionSummary] = useState<string>("")
 
   // Bước 3: Tính toán & Tối ưu lộ trình
   const [isCalculating, setIsCalculating] = useState(false)
@@ -245,6 +253,35 @@ export default function SmartDateTourModal({
         return { ...stop, selectedDishes: [...stop.selectedDishes, trimmed] }
       }),
     )
+  }
+
+  // Tự động đề xuất lịch trình theo ngân sách (Smart Budget Suggester)
+  const handleAutoSuggest = (offset = 0) => {
+    const nextSeed = shuffleSeed + offset
+    setShuffleSeed(nextSeed)
+
+    const userAnchorCoord = lover.isWithLover
+      ? lover.pickupCoordinate
+      : origin.coordinate
+
+    const result = suggestTourByBudget({
+      places,
+      budget,
+      vibe,
+      userCoord: userAnchorCoord,
+      passengerCount: vehicleConfig.passengerCount || 2,
+      seed: nextSeed,
+    })
+
+    if (result.stops.length > 0) {
+      setSelectedStops(result.stops)
+      setSuggestionSummary(result.summaryText)
+      setErrorMsg("")
+    } else {
+      setErrorMsg(
+        "Không tìm thấy tổ hợp quán phù hợp với mức ngân sách này. Bạn hãy thử tăng ngân sách hoặc đổi phong cách nhé!",
+      )
+    }
   }
 
   // 6. Xử lý chuyển sang Bước 3 và tính toán tối ưu
@@ -650,7 +687,164 @@ export default function SmartDateTourModal({
           {/* BƯỚC 2: CHỌN QUÁN & MÓN ĂN */}
           {step === 2 && (
             <div className="space-y-4">
-              {/* Bộ chọn quán ăn */}
+              {/* KHỐI TỰ ĐỘNG ĐỀ XUẤT THEO NGÂN SÁCH (SMART BUDGET SUGGESTER) */}
+              <div className="p-4 rounded-xl border-2 border-black bg-gradient-to-r from-amber-50 to-rose-50 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] space-y-3.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="flex items-center justify-center size-7 rounded-lg bg-yellow-400 text-black border border-black font-black text-sm shadow-[1px_1px_0px_0px_rgba(0,0,0,1)]">
+                      💰
+                    </span>
+                    <h4 className="text-sm font-black text-slate-900">
+                      Tự Động Đề Xuất Lộ Trình Theo Ngân Sách
+                    </h4>
+                  </div>
+                  <span className="text-[11px] font-bold text-rose-600 bg-rose-100 px-2 py-0.5 rounded-full border border-rose-300">
+                    Smart Budget Match
+                  </span>
+                </div>
+
+                {/* Nhập ngân sách & Quick chips */}
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs font-bold text-slate-700 whitespace-nowrap">
+                      Tổng ngân sách:
+                    </label>
+                    <div className="relative flex-1">
+                      <input
+                        type="number"
+                        step={50000}
+                        min={50000}
+                        max={10000000}
+                        value={budget}
+                        onChange={(e) =>
+                          setBudget(
+                            Math.max(0, parseInt(e.target.value, 10) || 0),
+                          )
+                        }
+                        className="w-full px-3 py-1.5 text-xs font-black rounded-lg border-2 border-black bg-white"
+                      />
+                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                        VNĐ
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Nút chọn nhanh ngân sách */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-slate-500">
+                      Mốc nhanh:
+                    </span>
+                    {[200000, 350000, 500000, 800000, 1500000].map((bVal) => (
+                      <button
+                        key={bVal}
+                        type="button"
+                        onClick={() => setBudget(bVal)}
+                        className={`px-2 py-0.5 text-[11px] font-bold rounded-md border transition cursor-pointer ${
+                          budget === bVal
+                            ? "bg-[#FF5376] text-white border-black shadow-[1px_1px_0px_0px_rgba(0,0,0,1)]"
+                            : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                        }`}
+                      >
+                        {bVal >= 1000000
+                          ? `${bVal / 1000000} triệu`
+                          : `${bVal / 1000}k`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Chọn phong cách hẹn hò (Vibe) */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-slate-700 block">
+                    Phong cách hẹn hò:
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setVibe("classic_combo")}
+                      className={`p-2 rounded-lg border-2 text-left transition cursor-pointer ${
+                        vibe === "classic_combo"
+                          ? "border-black bg-white shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] ring-2 ring-[#FF5376]"
+                          : "border-slate-200 bg-white/70 hover:bg-white"
+                      }`}
+                    >
+                      <span className="block font-black text-xs text-slate-900">
+                        🍽️ Bữa chính + ☕ Cafe
+                      </span>
+                      <span className="block text-[10px] text-slate-500">
+                        1 quán ăn no + 1 quán cafe chill
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setVibe("street_food")}
+                      className={`p-2 rounded-lg border-2 text-left transition cursor-pointer ${
+                        vibe === "street_food"
+                          ? "border-black bg-white shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] ring-2 ring-[#FF5376]"
+                          : "border-slate-200 bg-white/70 hover:bg-white"
+                      }`}
+                    >
+                      <span className="block font-black text-xs text-slate-900">
+                        🍡 Ăn vặt & Trà sữa
+                      </span>
+                      <span className="block text-[10px] text-slate-500">
+                        2 - 3 trạm ăn vặt dạo phố
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setVibe("romantic_luxury")}
+                      className={`p-2 rounded-lg border-2 text-left transition cursor-pointer ${
+                        vibe === "romantic_luxury"
+                          ? "border-black bg-white shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] ring-2 ring-[#FF5376]"
+                          : "border-slate-200 bg-white/70 hover:bg-white"
+                      }`}
+                    >
+                      <span className="block font-black text-xs text-slate-900">
+                        🥩 Sang trọng lãng mạn
+                      </span>
+                      <span className="block text-[10px] text-slate-500">
+                        Không gian đẹp, món ăn tinh tế
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Nút hành động Đề xuất & Shuffle */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleAutoSuggest(0)}
+                    className="flex-1 py-2 px-3 text-xs font-black rounded-lg border-2 border-black bg-[#FF5376] hover:bg-rose-500 text-white transition shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] active:translate-x-0.5 active:translate-y-0.5 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <span>✨</span>
+                    <span>Tự Động Gợi Ý Lịch Trình Ngay</span>
+                  </button>
+
+                  {selectedStops.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleAutoSuggest(1)}
+                      className="py-2 px-3 text-xs font-bold rounded-lg border-2 border-black bg-yellow-300 hover:bg-yellow-400 text-slate-950 transition shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] active:translate-x-0.5 active:translate-y-0.5 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <span>🎲</span>
+                      <span>Đổi Gợi Ý Khác</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Thông báo kết quả đề xuất */}
+                {suggestionSummary && selectedStops.length > 0 && (
+                  <div className="p-2.5 rounded-lg bg-emerald-100/70 border border-emerald-300 text-[11px] text-emerald-950 font-bold flex items-center gap-2">
+                    <span>💡</span>
+                    <span>{suggestionSummary}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Bộ chọn quán ăn thủ công (tùy chỉnh thêm bớt) */}
               <div className="p-4 rounded-xl border-2 border-black bg-white shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] space-y-3">
                 <label className="text-sm font-black text-slate-800 flex items-center justify-between">
                   <span>🍽️ Thêm Điểm Dừng Ẩm Thực</span>
@@ -880,6 +1074,40 @@ export default function SmartDateTourModal({
                       <span className="text-lg font-black text-emerald-600">
                         {calculationResult.estimatedFuelCost.toLocaleString()}đ
                       </span>
+                    </div>
+                  </div>
+
+                  {/* Bảng so sánh ngân sách & chi tiêu */}
+                  <div className="p-3.5 rounded-xl border-2 border-black bg-gradient-to-r from-yellow-50 to-emerald-50 shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+                    <div className="space-y-0.5 text-center sm:text-left">
+                      <span className="font-black text-slate-900 block">
+                        Cân Đối Ngân Sách Tour:
+                      </span>
+                      <span className="text-slate-600 font-medium">
+                        Ăn uống: ~{calculationResult.estimatedFoodCost.toLocaleString()}đ + Xăng: ~{calculationResult.estimatedFuelCost.toLocaleString()}đ = <b>{calculationResult.totalEstimatedCost.toLocaleString()}đ</b>
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <div className="text-center sm:text-right">
+                        <span className="text-[10px] text-slate-500 uppercase font-black block">
+                          Ngân sách ban đầu
+                        </span>
+                        <span className="font-black text-slate-800">
+                          {budget.toLocaleString()}đ
+                        </span>
+                      </div>
+                      <div
+                        className={`px-2.5 py-1 rounded-lg border-2 border-black font-black text-xs ${
+                          calculationResult.totalEstimatedCost <= budget
+                            ? "bg-emerald-300 text-emerald-950"
+                            : "bg-rose-300 text-rose-950"
+                        }`}
+                      >
+                        {calculationResult.totalEstimatedCost <= budget
+                          ? `Dư ${(budget - calculationResult.totalEstimatedCost).toLocaleString()}đ`
+                          : `Vượt ${(calculationResult.totalEstimatedCost - budget).toLocaleString()}đ`}
+                      </div>
                     </div>
                   </div>
 
