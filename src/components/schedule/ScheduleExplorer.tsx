@@ -7,6 +7,7 @@ import CreateScheduleModal from "@/components/schedule/CreateScheduleModal"
 import CreateItineraryModal from "@/components/schedule/CreateItineraryModal"
 import EditItineraryModal from "@/components/schedule/EditItineraryModal"
 import ItinerarySelectorBar from "@/components/schedule/ItinerarySelectorBar"
+import SmartDateTourModal from "@/components/schedule/SmartDateTourModal"
 import { useAuth } from "@/contexts/AuthContext"
 import { supabase } from "@/lib/supabase/client"
 import { getUserItineraries } from "@/services/itineraryClientService"
@@ -41,7 +42,16 @@ const filterLabelMap: Record<"all" | "upcoming" | "completed", string> = {
 interface ScheduleExplorerProps {
   initialSchedules: ScheduleItem[]
   userProfile: UserProfile
-  places: Array<{ id: string; name: string }>
+  places: Array<{
+    id: string
+    name: string
+    address?: string
+    latitude?: number
+    longitude?: number
+    image?: string
+    badge?: string
+    menu_items?: any
+  }>
 }
 
 function mapRowToScheduleItem(row: ScheduleWithPlaceRow): ScheduleItem {
@@ -108,6 +118,7 @@ export default function ScheduleExplorer({
   const [isCreateItinModalOpen, setIsCreateItinModalOpen] = useState(false)
   const [isEditItinModalOpen, setIsEditItinModalOpen] = useState(false)
   const [editingItinerary, setEditingItinerary] = useState<Itinerary | null>(null)
+  const [isTourModalOpen, setIsTourModalOpen] = useState(false)
 
   // Bộ lọc trạng thái & điểm hẹn đang được chọn
   const [filterStatus, setFilterStatus] =
@@ -333,6 +344,14 @@ export default function ScheduleExplorer({
     setIsEditItinModalOpen(true)
   }
 
+  const handleOpenSmartTourModal = () => {
+    if (!user) {
+      openAuthModal("login")
+      return
+    }
+    setIsTourModalOpen(true)
+  }
+
   const handleItineraryCreated = (newItin: Itinerary) => {
     setItineraries((prev) => [newItin, ...prev])
     setActiveItineraryId(newItin.id)
@@ -392,6 +411,15 @@ export default function ScheduleExplorer({
 
           {/* Action Button & Filter Tabs */}
           <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={handleOpenSmartTourModal}
+              className="inline-flex items-center gap-2 rounded-2xl border-2 border-[#1E293B] bg-[#FFEFEA] hover:bg-[#FFD9CF] px-4 py-2.5 text-xs sm:text-sm font-black text-[#FF5376] shadow-[3px_3px_0px_#1E293B] hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none transition-all cursor-pointer"
+            >
+              <span>✨</span>
+              <span>Lập Tour Hẹn Hò</span>
+            </button>
+
             <button
               type="button"
               onClick={handleOpenCreateModal}
@@ -490,7 +518,16 @@ export default function ScheduleExplorer({
                   : "Lịch trình hiện tại chưa có điểm hẹn ẩm thực nào."}{" "}
                 Hãy thêm những quán ăn, quán cà phê hoặc điểm dừng chân đầu tiên cho lịch trình này!
               </p>
-              <div className="mt-6 flex justify-center">
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleOpenSmartTourModal}
+                  className="inline-flex items-center gap-2 rounded-2xl border-2 border-[#1E293B] bg-[#FFEFEA] hover:bg-[#FFD9CF] px-5 py-3 text-xs sm:text-sm font-black text-[#FF5376] shadow-[3px_3px_0px_#1E293B] hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none transition-all cursor-pointer"
+                >
+                  <span className="text-base font-black">✨</span>
+                  <span>Lập Tour Hẹn Hò Thông Minh</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={handleOpenCreateModal}
@@ -542,6 +579,19 @@ export default function ScheduleExplorer({
         itinerary={editingItinerary}
         onSuccess={handleItineraryUpdated}
         onDeleteSuccess={handleItineraryDeleted}
+      />
+
+      {/* Modal Lập Tour Hẹn Hò Thông Minh */}
+      <SmartDateTourModal
+        isOpen={isTourModalOpen}
+        onClose={() => setIsTourModalOpen(false)}
+        onSuccess={(newItineraryId) => {
+          setActiveItineraryId(newItineraryId)
+          fetchItineraries()
+          fetchUserSchedules()
+        }}
+        places={places}
+        userHomeCoordinate={currentCoordinate}
       />
     </>
   )

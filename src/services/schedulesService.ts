@@ -91,18 +91,17 @@ export async function getSchedules(userId?: string): Promise<ScheduleItem[]> {
  * Lấy thông tin hồ sơ người dùng từ DB Supabase
  */
 export async function getUserProfile(userId?: string): Promise<UserProfile> {
-  if (!isSupabaseConfigured) {
+  if (!isSupabaseConfigured || !userId) {
     return mockUserProfile
   }
   try {
     const supabase = createServerClient()
-    let query = supabase.from("profiles").select("*")
-
-    if (userId) {
-      query = query.eq("id", userId)
-    }
-
-    const { data, error } = await query.limit(1).maybeSingle()
+    const { data, error } = await supabase
+      .from("profiles")
+      .select("*")
+      .eq("id", userId)
+      .limit(1)
+      .maybeSingle()
 
     if (error || !data) {
       return mockUserProfile
@@ -119,8 +118,8 @@ export async function getUserProfile(userId?: string): Promise<UserProfile> {
       bio:
         profileRow.bio ||
         "Thích ăn ngon, đi nhiều, khám phá những điều mới mẻ 🍜",
-      email: profileRow.email || "huynhcuboy0123@gmail.com",
-      phone: profileRow.phone || "0799013785",
+      email: profileRow.email || "",
+      phone: profileRow.phone || "",
       locationName: "TP. Hồ Chí Minh",
       joinedYear: profileRow.created_at
         ? new Date(profileRow.created_at).getFullYear().toString()
@@ -152,34 +151,42 @@ export async function getUserProfile(userId?: string): Promise<UserProfile> {
   }
 }
 
-/**
- * Lấy danh sách tên & id địa điểm phục vụ dropdown tạo lịch hẹn
- */
-export async function getPlacesForSelect(): Promise<Array<{
+export interface SelectPlaceItem {
   id: string
   name: string
-}>> {
+  address?: string
+  latitude?: number
+  longitude?: number
+  image?: string
+  badge?: string
+  menu_items?: any
+}
+
+/**
+ * Lấy danh sách địa điểm phục vụ dropdown tạo lịch hẹn và tour hẹn hò
+ */
+export async function getPlacesForSelect(): Promise<SelectPlaceItem[]> {
   try {
     const supabase = createServerClient()
     const { data, error } = await supabase
       .from("places")
-      .select("id, name")
+      .select("id, name, address, latitude, longitude, image, badge, menu_items")
       .order("name")
     if (error || !data || data.length === 0) {
       return [
-        { id: "sakura-restaurant", name: "Sakura Japanese Restaurant" },
-        { id: "luna-cafe", name: "Luna Cafe & Bistro" },
-        { id: "bui-vien", name: "Phố Ẩm Thực Bùi Viện" },
-        { id: "riverside-garden", name: "Riverside Garden" },
+        { id: "sakura-restaurant", name: "Sakura Japanese Restaurant", address: "123 Lê Lợi, Bến Nghé, Quận 1", latitude: 10.7719, longitude: 106.6983, badge: "Nhật Bản" },
+        { id: "luna-cafe", name: "Luna Cafe & Bistro", address: "45 Pasteur, Bến Nghé, Quận 1", latitude: 10.7752, longitude: 106.7001, badge: "Cà phê & Bánh" },
+        { id: "bui-vien", name: "Phố Ẩm Thực Bùi Viện", address: "Bùi Viện, Phạm Ngũ Lão, Quận 1", latitude: 10.7674, longitude: 106.6938, badge: "Đường phố" },
+        { id: "riverside-garden", name: "Riverside Garden", address: "Tôn Đức Thắng, Bến Nghé, Quận 1", latitude: 10.7761, longitude: 106.7062, badge: "View sông" },
       ]
     }
-    return data as Array<{ id: string; name: string }>
+    return data as SelectPlaceItem[]
   } catch {
     return [
-      { id: "sakura-restaurant", name: "Sakura Japanese Restaurant" },
-      { id: "luna-cafe", name: "Luna Cafe & Bistro" },
-      { id: "bui-vien", name: "Phố Ẩm Thực Bùi Viện" },
-      { id: "riverside-garden", name: "Riverside Garden" },
+      { id: "sakura-restaurant", name: "Sakura Japanese Restaurant", address: "123 Lê Lợi, Bến Nghé, Quận 1", latitude: 10.7719, longitude: 106.6983, badge: "Nhật Bản" },
+      { id: "luna-cafe", name: "Luna Cafe & Bistro", address: "45 Pasteur, Bến Nghé, Quận 1", latitude: 10.7752, longitude: 106.7001, badge: "Cà phê & Bánh" },
+      { id: "bui-vien", name: "Phố Ẩm Thực Bùi Viện", address: "Bùi Viện, Phạm Ngũ Lão, Quận 1", latitude: 10.7674, longitude: 106.6938, badge: "Đường phố" },
+      { id: "riverside-garden", name: "Riverside Garden", address: "Tôn Đức Thắng, Bến Nghé, Quận 1", latitude: 10.7761, longitude: 106.7062, badge: "View sông" },
     ]
   }
 }
