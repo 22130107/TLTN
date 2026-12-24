@@ -1,16 +1,23 @@
 "use client"
 
-import { useState, useMemo, useEffect, useCallback } from "react"
+import { useState, useMemo, useEffect, useCallback, useRef } from "react"
+import { getUserItineraries } from "@/services/itineraryClientService"
+import type { Itinerary } from "@/types/profile"
+import ItinerarySelectorBar from "./ItinerarySelectorBar"
+import CreateItineraryModal from "./CreateItineraryModal"
+import EditItineraryModal from "./EditItineraryModal"
 import InteractiveMap from "@/components/profile/InteractiveMap"
 import ScheduleTimeline from "@/components/profile/ScheduleTimeline"
 import CreateScheduleModal from "@/components/schedule/CreateScheduleModal"
-import CreateItineraryModal from "@/components/schedule/CreateItineraryModal"
-import EditItineraryModal from "@/components/schedule/EditItineraryModal"
-import ItinerarySelectorBar from "@/components/schedule/ItinerarySelectorBar"
 import SmartDateTourModal from "@/components/schedule/SmartDateTourModal"
+import EditScheduleModal, {
+  type ScheduleEditTarget,
+} from "@/components/schedule/EditScheduleModal"
+import {
+  deleteScheduleInDb,
+} from "@/services/scheduleClientService"
 import { useAuth } from "@/contexts/AuthContext"
 import { supabase } from "@/lib/supabase/client"
-import { getUserItineraries } from "@/services/itineraryClientService"
 import {
   requestCurrentPosition,
   reverseGeocodeOsm,
@@ -22,7 +29,6 @@ import type {
   ScheduleStatus,
   UserProfile,
   LocationCoordinate,
-  Itinerary,
 } from "@/types/profile"
 import type { Database } from "@/lib/supabase/types"
 
@@ -46,10 +52,13 @@ interface ScheduleExplorerProps {
     id: string
     name: string
     address?: string
+    district?: string
     latitude?: number
     longitude?: number
     image?: string
     badge?: string
+    price_range?: string | null
+    hours?: string | null
     menu_items?: any
   }>
 }
@@ -106,19 +115,39 @@ export default function ScheduleExplorer({
   userProfile,
   places,
 }: ScheduleExplorerProps) {
-  const { user, openAuthModal } = useAuth()
+  const { user, profile, openAuthModal } = useAuth()
 
-  // Danh sách lịch hẹn và lịch trình
-  const [schedules, setSchedules] = useState<ScheduleItem[]>(initialSchedules)
-  const [itineraries, setItineraries] = useState<Itinerary[]>([])
-  const [activeItineraryId, setActiveItineraryId] = useState<string | null>(null)
+  // Danh sách lịch hẹn
+  const [allItems, setSchedules] = useState<ScheduleItem[]>(initialSchedules)
+  const [groups, setGroups] = useState<Itinerary[]>([])
+  const [activeId, setActiveId] = useState<string | null>(null)
+  const [creating, setCreating] = useState(false)
+  const [editing, setEditing] = useState<Itinerary | null>(null)
+  const requestId = useRef(0)
+  const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState("")
+  const [day, setDay] = useState("")
+  const userId = user?.id
+  const displayName = profile?.display_name || user?.email?.split("@")[0] || "bạn"
+  const items = useMemo(() => allItems.filter(item => item.userId === userId), [allItems, userId])
+  const itineraries = useMemo(() => groups.filter(group => group.userId === userId).map(group => ({
+    ...group,
+    itemsCount: items.filter(item => item.itineraryId === group.id).length,
+  })), [groups, items, userId])
+  const active = itineraries.find(group => group.id === activeId)
+  const grouped = useMemo(() => active ? items.filter(item => item.itineraryId === active.id)
+    : activeId === "single" ? items.filter(item => !item.itineraryId) : items, [items, active, activeId])
+  const days = useMemo(() => [...new Set(grouped.map(item => item.date))], [grouped])
+  const schedules = useMemo(() => day && days.includes(day)
+    ? grouped.filter(item => item.date === day) : grouped, [grouped, days, day])
 
   // Modals state
+  const [placeToAdd, setPlaceToAdd] = useState<string>()
   const [isModalOpen, setIsModalOpen] = useState(false)
-  const [isCreateItinModalOpen, setIsCreateItinModalOpen] = useState(false)
-  const [isEditItinModalOpen, setIsEditItinModalOpen] = useState(false)
-  const [editingItinerary, setEditingItinerary] = useState<Itinerary | null>(null)
   const [isTourModalOpen, setIsTourModalOpen] = useState(false)
+  const [editingSchedule, setEditingSchedule] =
+    useState<ScheduleEditTarget | null>(null)
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false)
 
   // Bộ lọc trạng thái & điểm hẹn đang được chọn
   const [filterStatus, setFilterStatus] =
@@ -137,14 +166,24 @@ export default function ScheduleExplorer({
   const [locationError, setLocationError] = useState<string | null>(null)
 
   useEffect(() => {
-    const saved = getSavedUserLocation()
-    if (saved && saved.isGPS) {
-      setCurrentCoordinate({ lat: saved.lat, lng: saved.lng })
+    if (profile?.latitude && profile?.longitude) {
+      setCurrentCoordinate({
+        lat: Number(profile.latitude),
+        lng: Number(profile.longitude),
+        addressName: profile.location_name || "Vị trí đã lưu của bạn",
+      })
+      setLocationAddress(profile.location_name || "Vị trí đã lưu của bạn")
       setIsGPSLocation(true)
-      setLocationAddress(saved.addressName)
-      setLocationAccuracy(saved.accuracy)
+    } else {
+      const saved = getSavedUserLocation()
+      if (saved && saved.isGPS) {
+        setCurrentCoordinate({ lat: saved.lat, lng: saved.lng, addressName: saved.addressName })
+        setIsGPSLocation(true)
+        setLocationAddress(saved.addressName)
+        setLocationAccuracy(saved.accuracy)
+      }
     }
-  }, [])
+  }, [profile])
 
   const handleLocateCurrentPosition = async () => {
     setIsLocating(true)
@@ -185,102 +224,85 @@ export default function ScheduleExplorer({
     }
   }
 
-  // Tải lịch trình ẩm thực của người dùng
-  const fetchItineraries = useCallback(async () => {
-    if (!user) {
-      setItineraries([])
-      setActiveItineraryId(null)
-      return
-    }
-
-    try {
-      const list = await getUserItineraries(user.id)
-      setItineraries(list)
-
-      setActiveItineraryId((prev) => {
-        if (prev && list.some((item) => item.id === prev)) {
-          return prev
-        }
-        const defaultItin = list.find((item) => item.isDefault) || list[0]
-        return defaultItin ? defaultItin.id : null
-      })
-    } catch (err) {
-      console.error("[ScheduleExplorer] fetchItineraries error:", err)
-    }
-  }, [user])
-
-  // Tải danh sách lịch hẹn của người dùng
+  // Tải danh sách lịch hẹn của người dùng từ Supabase DB
   const fetchUserSchedules = useCallback(async () => {
-    if (!user) {
-      setSchedules([])
-      setSelectedScheduleId(null)
-      return
+    const id = ++requestId.current
+    setLoading(!!userId)
+    if (!userId) return
+    setLoadError("")
+    const [appointments, tours] = await Promise.allSettled([
+      supabase.from("schedules").select("*, places(*)").eq("user_id", userId)
+        .order("scheduled_date").order("time_slot"),
+      getUserItineraries(userId),
+    ])
+    if (id !== requestId.current) return
+    setLoading(false)
+    if (appointments.status === "fulfilled" && appointments.value.data) {
+      setSchedules((appointments.value.data as unknown as ScheduleWithPlaceRow[]).filter(item => item.status !== "cancelled").map(mapRowToScheduleItem))
+    } else {
+      setLoadError("Không tải được các điểm hẹn.")
     }
+    if (tours.status === "fulfilled") setGroups(tours.value)
+    else setLoadError("Không tải được danh sách lịch trình.")
+  }, [userId])
 
-    try {
-      const { data, error } = await supabase
-        .from("schedules")
-        .select("*, places(*)")
-        .eq("user_id", user.id)
-        .order("scheduled_date", { ascending: true })
+  function selectGroup(id: string | null) {
+    setActiveId(id)
+    setDay("")
+    setFilterStatus("all")
+    setSelectedScheduleId(null)
+  }
 
-      if (!error && data) {
-        const mapped = (data as unknown as ScheduleWithPlaceRow[]).map(
-          mapRowToScheduleItem,
-        )
-        setSchedules(mapped)
-      }
-    } catch (err) {
-      console.error("[ScheduleExplorer] fetch error:", err)
-    }
-  }, [user])
+  function refreshGroup(id: string | null) {
+    selectGroup(id)
+    void fetchUserSchedules()
+  }
 
   useEffect(() => {
-    fetchUserSchedules()
-    fetchItineraries()
-  }, [user, fetchUserSchedules, fetchItineraries])
+    selectGroup(null)
+    setGroups([])
+    setSchedules([])
+    void fetchUserSchedules()
+  }, [fetchUserSchedules])
 
-  // Lấy thông tin lịch trình hiện tại đang được chọn
-  const currentActiveItinerary = useMemo(() => {
-    return itineraries.find((i) => i.id === activeItineraryId) || null
-  }, [itineraries, activeItineraryId])
+  // Liên kết từ mục lịch hẹn và quán đã lưu trên hồ sơ.
+  useEffect(() => {
+    if (!userId || loading) return
+    const url = new URL(window.location.href)
+    const point = items.find(item => item.id === url.searchParams.get("point"))
+    const place = places.find(item => item.id === url.searchParams.get("place"))
+    if (point) {
+      selectGroup(point.itineraryId || null)
+      setSelectedScheduleId(point.id)
+      url.searchParams.delete("point")
+    } else if (place) {
+      setPlaceToAdd(place.id)
+      setIsModalOpen(true)
+      url.searchParams.delete("place")
+    } else return
+    window.history.replaceState(null, "", url)
+  }, [userId, items, places, loading])
 
-  // Lọc các chặng thuộc lịch trình đang được chọn
-  const activeItinerarySchedules = useMemo(() => {
-    if (!activeItineraryId || itineraries.length === 0) {
-      return schedules
-    }
-    const isCurrentDefault = currentActiveItinerary?.isDefault
-    return schedules.filter(
-      (item) =>
-        item.itineraryId === activeItineraryId ||
-        (!item.itineraryId && isCurrentDefault),
-    )
-  }, [schedules, activeItineraryId, itineraries, currentActiveItinerary])
-
-  // Đếm theo filter status trong phạm vi lịch trình đang chọn
+  // Đếm theo filter status
   const schedulesCount = useMemo(() => {
     return {
-      all: activeItinerarySchedules.length,
-      upcoming: activeItinerarySchedules.filter((item) => item.status === "upcoming").length,
-      completed: activeItinerarySchedules.filter((item) => item.status === "completed").length,
+      all: schedules.length,
+      upcoming: schedules.filter((item) => item.status === "upcoming").length,
+      completed: schedules.filter((item) => item.status === "completed").length,
     }
-  }, [activeItinerarySchedules])
+  }, [schedules])
 
-  // Lọc theo trạng thái Tất cả / Sắp tới / Đã ghé
+  // Lọc theo trạng thái
   const filteredItems = useMemo(() => {
     if (filterStatus === "upcoming") {
-      return activeItinerarySchedules.filter((item) => item.status === "upcoming")
+      return schedules.filter((item) => item.status === "upcoming")
     }
-
     if (filterStatus === "completed") {
-      return activeItinerarySchedules.filter((item) => item.status === "completed")
+      return schedules.filter((item) => item.status === "completed")
     }
+    return schedules
+  }, [filterStatus, schedules])
 
-    return activeItinerarySchedules
-  }, [filterStatus, activeItinerarySchedules])
-
-  // Đồng bộ selectedScheduleId khi filteredItems thay đổi
   useEffect(() => {
     if (filteredItems.length > 0) {
       if (!filteredItems.some((item) => item.id === selectedScheduleId)) {
@@ -294,7 +316,7 @@ export default function ScheduleExplorer({
   const handleFilterChange = (status: "all" | "upcoming" | "completed") => {
     setFilterStatus(status)
 
-    const newItems = activeItinerarySchedules.filter((item) => {
+    const newItems = schedules.filter((item) => {
       if (status === "all") return true
       return item.status === status
     })
@@ -319,29 +341,12 @@ export default function ScheduleExplorer({
     }
   }
 
-  const handleSelectItinerary = (id: string) => {
-    setActiveItineraryId(id)
-  }
-
   const handleOpenCreateModal = () => {
     if (!user) {
       openAuthModal("login")
       return
     }
     setIsModalOpen(true)
-  }
-
-  const handleOpenCreateItinerary = () => {
-    if (!user) {
-      openAuthModal("login")
-      return
-    }
-    setIsCreateItinModalOpen(true)
-  }
-
-  const handleOpenEditItinerary = (itinerary: Itinerary) => {
-    setEditingItinerary(itinerary)
-    setIsEditItinModalOpen(true)
   }
 
   const handleOpenSmartTourModal = () => {
@@ -352,31 +357,36 @@ export default function ScheduleExplorer({
     setIsTourModalOpen(true)
   }
 
-  const handleItineraryCreated = (newItin: Itinerary) => {
-    setItineraries((prev) => [newItin, ...prev])
-    setActiveItineraryId(newItin.id)
-    fetchItineraries()
-    fetchUserSchedules()
-  }
-
-  const handleItineraryUpdated = (updated: Itinerary) => {
-    setItineraries((prev) =>
-      prev.map((i) => (i.id === updated.id ? { ...i, ...updated } : i)),
-    )
-    fetchItineraries()
-  }
-
-  const handleItineraryDeleted = (deletedId: string) => {
-    setItineraries((prev) => {
-      const remaining = prev.filter((i) => i.id !== deletedId)
-      if (activeItineraryId === deletedId) {
-        const nextActive = remaining.find((i) => i.isDefault) || remaining[0]
-        setActiveItineraryId(nextActive ? nextActive.id : null)
-      }
-      return remaining
+  const handleEditSchedule = (item: ScheduleItem) => {
+    setEditingSchedule({
+      id: item.id,
+      itineraryId: item.itineraryId,
+      placeId: item.placeId || "",
+      placeName: item.placeName,
+      scheduledDate: item.date,
+      timeSlot: item.time,
+      partySize: item.guestsCount,
+      status: item.status === "completed" ? "completed" : "confirmed",
+      notes: item.notes,
     })
-    fetchItineraries()
-    fetchUserSchedules()
+    setIsEditModalOpen(true)
+  }
+
+  const handleDeleteSchedule = async (id: string, placeName: string) => {
+    if (
+      !window.confirm(
+        `Bạn có chắc chắn muốn xóa điểm hẹn "${placeName}" khỏi lịch trình không?`,
+      )
+    ) {
+      return
+    }
+
+    const res = await deleteScheduleInDb(id)
+    if (res.success) {
+      await fetchUserSchedules()
+    } else {
+      alert("Lỗi khi xóa lịch hẹn: " + (res.error || "Vui lòng thử lại"))
+    }
   }
 
   const filterTabs: Array<{
@@ -404,7 +414,7 @@ export default function ScheduleExplorer({
             </h1>
             <p className="mt-1.5 text-xs sm:text-sm text-slate-600 font-semibold">
               {user
-                ? `Chào ${userProfile.name}, đây là danh sách điểm hẹn ẩm thực cá nhân của bạn.`
+                ? `Chào ${displayName}, chọn một lịch trình để xem các điểm hẹn trên bản đồ.`
                 : "Vui lòng đăng nhập để xem và quản lý danh sách lịch hẹn cá nhân của bạn."}
             </p>
           </div>
@@ -430,7 +440,7 @@ export default function ScheduleExplorer({
             </button>
 
             {/* Quick Filter Tabs */}
-            <div className="inline-flex items-center gap-1 rounded-full border-2 border-[#1E293B] bg-[#FFF5EF] p-1.5 shadow-[2px_2px_0px_#1E293B]">
+            <div className="flex flex-wrap items-center gap-1 rounded-2xl border-2 border-[#1E293B] bg-[#FFF5EF] p-1.5 shadow-[2px_2px_0px_#1E293B]">
               {filterTabs.map((tab) => {
                 const isActive = filterStatus === tab.id
 
@@ -461,26 +471,39 @@ export default function ScheduleExplorer({
             </div>
           </div>
         </div>
-
-        {/* Itinerary Selector Bar */}
         {user && (
-          <div className="mt-6 pt-5 border-t-2 border-[#1E293B]/10">
-            <div className="mb-2.5 flex items-center justify-between">
-              <span className="text-xs font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                <span>📋</span>
-                <span>Danh sách lịch trình ({itineraries.length}):</span>
-              </span>
+          <div className="mt-5 space-y-3 border-t-2 border-slate-200 pt-4">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+              <button type="button" aria-pressed={activeId === null} onClick={() => selectGroup(null)}
+                className="rounded-xl border-2 border-slate-900 px-3 py-2 aria-pressed:bg-amber-200">
+                Mọi lịch hẹn ({items.length})
+              </button>
+              {items.some(item => !item.itineraryId) && (
+                <button type="button" aria-pressed={activeId === "single"} onClick={() => selectGroup("single")}
+                  className="rounded-xl border-2 border-slate-900 px-3 py-2 aria-pressed:bg-amber-200">
+                  Lịch hẹn lẻ
+                </button>
+              )}
+              {days.length > 1 && (
+                <select aria-label="Ngày đi" value={days.includes(day) ? day : ""} onChange={e => { setDay(e.target.value); setFilterStatus("all") }}
+                  className="rounded-xl border-2 border-slate-900 bg-white px-3 py-2 sm:ml-auto">
+                  <option value="">Tất cả ngày</option>
+                  {days.map(date => <option key={date} value={date}>{date.split("-").reverse().join("/")}</option>)}
+                </select>
+              )}
             </div>
-            <ItinerarySelectorBar
-              itineraries={itineraries}
-              activeItineraryId={activeItineraryId}
-              onSelectItinerary={handleSelectItinerary}
-              onOpenCreateModal={handleOpenCreateItinerary}
-              onOpenEditModal={handleOpenEditItinerary}
-            />
+            <ItinerarySelectorBar itineraries={itineraries} activeItineraryId={activeId}
+              onSelectItinerary={selectGroup} onOpenCreateModal={() => setCreating(true)} onOpenEditModal={setEditing} />
+            {active?.description && <p className="text-sm text-slate-600">{active.description}</p>}
+            {loadError && <p role="alert" className="text-sm font-bold text-rose-700">{loadError} <button className="underline" onClick={() => fetchUserSchedules()}>Thử lại</button></p>}
           </div>
         )}
       </div>
+
+      <CreateItineraryModal isOpen={creating} onClose={() => setCreating(false)}
+        onSuccess={group => refreshGroup(group.id)} />
+      <EditItineraryModal isOpen={!!editing} itinerary={editing} onClose={() => setEditing(null)}
+        onSuccess={group => refreshGroup(group.id)} onDeleteSuccess={() => refreshGroup(null)} />
 
       {/* 2-Column Content Layout: Map on Left (Sticky), Timeline on Right */}
       <div className="grid grid-cols-1 items-start gap-6 sm:gap-8 lg:grid-cols-12">
@@ -488,7 +511,7 @@ export default function ScheduleExplorer({
         <section className="lg:col-span-6 lg:sticky lg:top-24">
           <InteractiveMap
             homeCoordinate={currentCoordinate}
-            userName={userProfile.name}
+            userName={displayName}
             items={filteredItems}
             selectedScheduleId={selectedScheduleId}
             onSelectSchedule={handleSelectSchedule}
@@ -504,19 +527,18 @@ export default function ScheduleExplorer({
 
         {/* Cột phải: Dòng thời gian lịch trình chi tiết hoặc Empty State nếu lịch trình trống */}
         <section className="lg:col-span-6">
-          {activeItinerarySchedules.length === 0 ? (
+          {loading && !schedules.length ? (
+            <p role="status" className="rounded-2xl border-2 border-black bg-white p-6 font-bold">Đang tải lịch hẹn…</p>
+          ) : schedules.length === 0 ? (
             <div className="rounded-3xl border-2 border-[#1E293B] bg-white p-6 sm:p-10 text-center shadow-[4px_4px_0px_#1E293B]">
               <div className="mx-auto mb-4 flex size-16 items-center justify-center rounded-2xl border-2 border-[#1E293B] bg-[#FFF5EF] text-[#FF5376] shadow-[2px_2px_0px_#1E293B]">
                 <span className="text-3xl">🍽️</span>
               </div>
               <h3 className="text-lg sm:text-xl font-extrabold text-[#1E293B] tracking-tight">
-                Lịch Trình Chưa Có Điểm Hẹn Nào
+                Chưa Có Lịch Hẹn Nào
               </h3>
-              <p className="mx-auto mt-2 max-w-md text-xs sm:text-sm font-medium text-slate-600">
-                {currentActiveItinerary
-                  ? `Lịch trình "${currentActiveItinerary.title}" hiện chưa có chặng dừng nào.`
-                  : "Lịch trình hiện tại chưa có điểm hẹn ẩm thực nào."}{" "}
-                Hãy thêm những quán ăn, quán cà phê hoặc điểm dừng chân đầu tiên cho lịch trình này!
+              <p className="mx-auto mt-2 max-w-md text-xs sm:text-sm font-medium text-slate-600 leading-relaxed">
+                {active ? "Thêm điểm hẹn đầu tiên vào lịch trình này." : "Thêm một điểm hẹn hoặc lập tour mới theo ngân sách của bạn."}
               </p>
               <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
                 <button
@@ -527,14 +549,13 @@ export default function ScheduleExplorer({
                   <span className="text-base font-black">✨</span>
                   <span>Lập Tour Hẹn Hò Thông Minh</span>
                 </button>
-
                 <button
                   type="button"
                   onClick={handleOpenCreateModal}
-                  className="inline-flex items-center gap-2 rounded-2xl border-2 border-[#1E293B] bg-[#FF5376] px-5 py-3 text-xs sm:text-sm font-black text-white shadow-[3px_3px_0px_#1E293B] hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none transition-all cursor-pointer"
+                  className="inline-flex items-center gap-2 rounded-2xl border-2 border-[#1E293B] bg-[#FF5376] hover:bg-[#ff3b65] px-5 py-3 text-xs sm:text-sm font-black text-white shadow-[3px_3px_0px_#1E293B] hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none transition-all cursor-pointer"
                 >
-                  <span className="text-base font-black">+</span>
-                  <span>Thêm Điểm Hẹn Đầu Tiên</span>
+                  <span>+</span>
+                  <span>Tạo Lịch Hẹn Đơn</span>
                 </button>
               </div>
             </div>
@@ -543,55 +564,51 @@ export default function ScheduleExplorer({
               items={filteredItems}
               selectedScheduleId={selectedScheduleId}
               onSelectSchedule={handleSelectSchedule}
+              onEditSchedule={handleEditSchedule}
+              onDeleteSchedule={handleDeleteSchedule}
               filterLabel={filterLabelMap[filterStatus]}
             />
           )}
         </section>
       </div>
 
-      {/* Modal Tạo Lịch Hẹn */}
-      <CreateScheduleModal
-        isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        onSuccess={() => {
-          fetchUserSchedules()
-          fetchItineraries()
-        }}
-        places={places}
-        itineraries={itineraries}
-        defaultItineraryId={activeItineraryId || undefined}
-      />
-
-      {/* Modal Tạo Lịch Trình Mới */}
-      <CreateItineraryModal
-        isOpen={isCreateItinModalOpen}
-        onClose={() => setIsCreateItinModalOpen(false)}
-        onSuccess={handleItineraryCreated}
-      />
-
-      {/* Modal Chỉnh Sửa / Cài Đặt Lịch Trình */}
-      <EditItineraryModal
-        isOpen={isEditItinModalOpen}
+      {/* Modal Chỉnh Sửa Lịch Hẹn */}
+      <EditScheduleModal
+        isOpen={isEditModalOpen}
         onClose={() => {
-          setIsEditItinModalOpen(false)
-          setEditingItinerary(null)
+          setIsEditModalOpen(false)
+          setEditingSchedule(null)
         }}
-        itinerary={editingItinerary}
-        onSuccess={handleItineraryUpdated}
-        onDeleteSuccess={handleItineraryDeleted}
+        itineraries={itineraries}
+        onSuccess={updated => {
+          if (updated.itineraryId !== editingSchedule?.itineraryId) refreshGroup(updated.itineraryId || null)
+          else void fetchUserSchedules()
+        }}
+        schedule={editingSchedule}
+        places={places}
+      />
+
+      {/* Modal Tạo Lịch Hẹn Đơn */}
+      <CreateScheduleModal
+        defaultPlaceId={placeToAdd}
+        defaultDate={days.includes(day) ? day : active?.startDate}
+        isOpen={isModalOpen}
+        onClose={() => { setPlaceToAdd(undefined); setIsModalOpen(false) }}
+        itineraries={itineraries}
+        defaultItineraryId={active?.id}
+        onSuccess={id => refreshGroup(id || null)}
+        places={places}
       />
 
       {/* Modal Lập Tour Hẹn Hò Thông Minh */}
       <SmartDateTourModal
+        key={userId}
+        appointments={items}
         isOpen={isTourModalOpen}
         onClose={() => setIsTourModalOpen(false)}
-        onSuccess={(newItineraryId) => {
-          setActiveItineraryId(newItineraryId)
-          fetchItineraries()
-          fetchUserSchedules()
-        }}
+        onSuccess={id => refreshGroup(id || null)}
         places={places}
-        userHomeCoordinate={currentCoordinate}
+        userHomeCoordinate={isGPSLocation ? currentCoordinate : undefined}
       />
     </>
   )

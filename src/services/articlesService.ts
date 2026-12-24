@@ -14,6 +14,7 @@ import type {
   CreatePlaceArticleInput,
 } from "@/types/article"
 import type { Database } from "@/lib/supabase/types"
+import { isSafeImageUrl, sanitizeImageUrl } from "@/utils/urlValidation"
 
 export type { CreatePlaceArticleInput } from "@/types/article"
 
@@ -137,6 +138,7 @@ function mapRowToArticle(row: ArticleRow): Article {
         }
       : undefined,
     coverImage: row.cover_image || "/img/card-sakura.png",
+    gallery: Array.isArray(row.gallery) ? row.gallery.filter(Boolean) : [],
     category,
     categoryLabel: row.category_label || "Review Quán",
     tags:
@@ -506,6 +508,16 @@ export async function createPlaceArticle(
         : "review"
     ) as "review" | "culture" | "guide" | "couple"
 
+  const normalizedGallery = Array.from(
+    new Set(
+      (input.gallery || [])
+        .map((url) => url.trim())
+        .filter((url) => isSafeImageUrl(url)),
+    ),
+  )
+
+  const safeCoverImage = sanitizeImageUrl(input.coverImage, "/img/card-sakura.png")
+
   const newArticle: Article = {
     id,
     slug,
@@ -518,7 +530,8 @@ export async function createPlaceArticle(
           author: input.quoteAuthor || undefined,
         }
       : undefined,
-    coverImage: input.coverImage || "/img/card-sakura.png",
+    coverImage: safeCoverImage,
+    gallery: normalizedGallery,
     category: input.category,
     categoryLabel: input.categoryLabel || "Review Quán",
     tags: input.tags && input.tags.length > 0 ? input.tags : ["Cộng đồng"],
@@ -552,6 +565,7 @@ export async function createPlaceArticle(
       quote_text: input.quoteText || null,
       quote_author: input.quoteAuthor || null,
       cover_image: newArticle.coverImage,
+      gallery: normalizedGallery,
       category: dbCategory,
       category_label: newArticle.categoryLabel,
       tags: newArticle.tags,
@@ -597,9 +611,13 @@ export async function getUserArticles(
   userId?: string,
   authorName?: string,
 ): Promise<(Article & { place?: Database["public"]["Tables"]["places"]["Row"] | null })[]> {
+  if (!userId && !authorName) {
+    return []
+  }
+
   const localArticles = getLocalArticles().filter((a) => {
-    if (userId && a.userId === userId) return true
-    if (authorName && a.author?.name === authorName) return true
+    if (userId) return a.userId === userId
+    if (authorName) return a.author?.name === authorName
     return false
   })
 
@@ -610,14 +628,10 @@ export async function getUserArticles(
       .select("*, places:related_place_id(*)")
       .order("created_at", { ascending: false })
 
-    if (userId && authorName) {
-      query = query.or(`user_id.eq.${userId},author_name.eq."${authorName}"`)
-    } else if (userId) {
+    if (userId) {
       query = query.eq("user_id", userId)
     } else if (authorName) {
       query = query.eq("author_name", authorName)
-    } else {
-      query = query.limit(6)
     }
 
     const { data, error } = await query

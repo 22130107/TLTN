@@ -1,4 +1,5 @@
 import { createServerClient, isSupabaseConfigured } from "@/lib/supabase/server"
+import { readPlacePages } from "./placePages"
 import { mockScheduleItems, mockUserProfile } from "@/data/profileData"
 import type { ScheduleItem, ScheduleStatus, UserProfile } from "@/types/profile"
 import type { Database } from "@/lib/supabase/types"
@@ -74,6 +75,7 @@ export async function getSchedules(userId?: string): Promise<ScheduleItem[]> {
       .from("schedules")
       .select("*, places(*)")
       .eq("user_id", userId)
+      .neq("status", "cancelled")
       .order("scheduled_date", { ascending: true })
 
     if (error || !data || data.length === 0) {
@@ -120,15 +122,15 @@ export async function getUserProfile(userId?: string): Promise<UserProfile> {
         "Thích ăn ngon, đi nhiều, khám phá những điều mới mẻ 🍜",
       email: profileRow.email || "",
       phone: profileRow.phone || "",
-      locationName: "TP. Hồ Chí Minh",
+      locationName: profileRow.location_name || "TP. Hồ Chí Minh",
       joinedYear: profileRow.created_at
         ? new Date(profileRow.created_at).getFullYear().toString()
         : "2026",
       followingCount: 0,
       followersCount: 0,
       homeCoordinate: {
-        lat: 10.776889,
-        lng: 106.700806,
+        lat: profileRow.latitude || 10.776889,
+        lng: profileRow.longitude || 106.700806,
       },
       stats: {
         visitedPlaces: 48,
@@ -155,10 +157,13 @@ export interface SelectPlaceItem {
   id: string
   name: string
   address?: string
+  district?: string
   latitude?: number
   longitude?: number
   image?: string
   badge?: string
+  price_range?: string | null
+  hours?: string | null
   menu_items?: any
 }
 
@@ -168,11 +173,11 @@ export interface SelectPlaceItem {
 export async function getPlacesForSelect(): Promise<SelectPlaceItem[]> {
   try {
     const supabase = createServerClient()
-    const { data, error } = await supabase
+    const data = await readPlacePages((from, to) => supabase
       .from("places")
-      .select("id, name, address, latitude, longitude, image, badge, menu_items")
-      .order("name")
-    if (error || !data || data.length === 0) {
+      .select("id, name, address, district, latitude, longitude, image, badge, price_range, hours, menu_items", { count: "exact" })
+      .order("name").order("id").range(from, to))
+    if (data.length === 0) {
       return [
         { id: "sakura-restaurant", name: "Sakura Japanese Restaurant", address: "123 Lê Lợi, Bến Nghé, Quận 1", latitude: 10.7719, longitude: 106.6983, badge: "Nhật Bản" },
         { id: "luna-cafe", name: "Luna Cafe & Bistro", address: "45 Pasteur, Bến Nghé, Quận 1", latitude: 10.7752, longitude: 106.7001, badge: "Cà phê & Bánh" },

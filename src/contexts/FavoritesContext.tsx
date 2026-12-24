@@ -67,69 +67,32 @@ interface FavoritesContextType {
   removeFavorite: (placeId: string) => Promise<void>
 }
 
-const STORAGE_KEY = "hyun_user_favorites_v1"
-const INITIAL_DEFAULT_FAVORITES: FavoriteItem[] = [
-  {
-    id: "init-fav-1",
-    place_id: "sakura-restaurant",
-    created_at: new Date().toISOString(),
-    place: {
-      id: "sakura-restaurant",
-      name: "Sakura Japanese Restaurant",
-      image: "/img/sakura-restaurant.jpg",
-      rating: 4.8,
-      district: "Quận 1, TP. Hồ Chí Minh",
-      address: "15 Lê Thánh Tôn, Bến Nghé, Quận 1",
-      badge: "Nhà hàng Nhật",
-      tags: ["Sushi", "Ramen", "Yakiniku"],
-    },
-  },
-  {
-    id: "init-fav-2",
-    place_id: "riverside-garden",
-    created_at: new Date().toISOString(),
-    place: {
-      id: "riverside-garden",
-      name: "Riverside Garden",
-      image: "/img/riverside-garden.jpg",
-      rating: 4.6,
-      district: "Bình Thạnh, TP. Hồ Chí Minh",
-      address: "Khu Bờ Sông Thanh Đa, P.27, Bình Thạnh",
-      badge: "View đẹp",
-      tags: ["Việt Nam", "Âu", "Hải sản"],
-    },
-  },
-  {
-    id: "init-fav-3",
-    place_id: "luna-cafe",
-    created_at: new Date().toISOString(),
-    place: {
-      id: "luna-cafe",
-      name: "Luna Cafe & Bistro",
-      image: "/img/luna-cafe.jpg",
-      rating: 5.0,
-      district: "Quận 1, TP. Hồ Chí Minh",
-      address: "88 Hai Bà Trưng, Bến Nghé, Quận 1",
-      badge: "Cà phê & Bánh",
-      tags: ["Café", "Âu", "View đẹp"],
-    },
-  },
-  {
-    id: "init-fav-4",
-    place_id: "bui-vien",
-    created_at: new Date().toISOString(),
-    place: {
-      id: "bui-vien",
-      name: "Phố Ẩm Thực Bùi Viện",
-      image: "/img/bui-vien.jpg",
-      rating: 4.5,
-      district: "Quận 1, TP. Hồ Chí Minh",
-      address: "Đường Bùi Viện, Phạm Ngũ Lão, Quận 1",
-      badge: "Đường phố",
-      tags: ["Đặc sản", "Đường phố", "Giá tốt"],
-    },
-  },
-]
+const LEGACY_STORAGE_KEY = "hyun_user_favorites_v1"
+
+function getFavoritesStorageKey(userId?: string | null): string {
+  return userId ? `hyun_favorites_user_${userId}` : "hyun_favorites_guest"
+}
+
+function sanitizeFavorites(items: unknown): FavoriteItem[] {
+  if (!Array.isArray(items)) return []
+  return items.filter((item) => {
+    if (!item || typeof item !== "object") return false
+    const pid = (item as any).place_id || (item as any).place?.id
+    if (!pid) return false
+    // Loại bỏ các địa điểm mock mẫu cũ
+    if (
+      pid === "sakura-restaurant" ||
+      pid === "riverside-garden" ||
+      pid === "luna-cafe" ||
+      pid === "bui-vien" ||
+      String((item as any).id || "").startsWith("init-fav-") ||
+      String((item as any).id || "").startsWith("demo-fav-")
+    ) {
+      return false
+    }
+    return Boolean((item as any).place?.name)
+  }) as FavoriteItem[]
+}
 
 const FavoritesContext = createContext<FavoritesContextType | undefined>(
   undefined,
@@ -140,28 +103,37 @@ export function FavoritesProvider({ children }: { children: ReactNode }) {
   const [favorites, setFavorites] = useState<FavoriteItem[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
+
+  // 1. Tải favorites từ LocalStorage theo tài khoản (mặc định rỗng, dọn dữ liệu mock cũ)
   useEffect(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_KEY)
-      if (saved) {
-        const parsed = JSON.parse(saved)
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setFavorites(parsed)
-          setIsLoading(false)
-          return
+      if (typeof window !== "undefined") {
+        // Dọn sạch key mock cũ nếu có
+        const legacy = localStorage.getItem(LEGACY_STORAGE_KEY)
+        if (legacy) {
+          const sanitizedLegacy = sanitizeFavorites(JSON.parse(legacy))
+          if (sanitizedLegacy.length === 0) {
+            localStorage.removeItem(LEGACY_STORAGE_KEY)
+          }
         }
       }
-      setFavorites(INITIAL_DEFAULT_FAVORITES)
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify(INITIAL_DEFAULT_FAVORITES),
-      )
+
+      const key = getFavoritesStorageKey(user?.id)
+      const saved = localStorage.getItem(key)
+      if (saved) {
+        const parsed = sanitizeFavorites(JSON.parse(saved))
+        setFavorites(parsed)
+      } else {
+        setFavorites([])
+      }
     } catch {
-      setFavorites(INITIAL_DEFAULT_FAVORITES)
+      setFavorites([])
     } finally {
       setIsLoading(false)
     }
-  }, [])
+  }, [user?.id])
+
+  // 2. Đồng bộ với Supabase khi user đăng nhập (nếu là user mới thì trả về rỗng)
   useEffect(() => {
     if (!user?.id) return
     const currentUserId = user.id
@@ -173,41 +145,46 @@ export function FavoritesProvider({ children }: { children: ReactNode }) {
           .select("id, place_id, created_at, places(*)")
           .eq("user_id", currentUserId)
 
-        if (!error && data && data.length > 0) {
-          const dbFavorites: FavoriteItem[] = data
-            .filter((item: any) => item.places)
-            .map((item: any) => ({
-              id: item.id,
-              place_id: item.place_id,
-              created_at: item.created_at,
-              place: {
-                id: item.places.id,
-                name: item.places.name,
-                image: item.places.image || "/img/card-sakura.png",
-                rating: Number(item.places.rating) || 5.0,
-                district: item.places.district || "TP. Hồ Chí Minh",
-                address:
-                  item.places.address ||
-                  item.places.district ||
-                  "TP. Hồ Chí Minh",
-                badge: item.places.badge || "Món ngon",
-                tags: item.places.tags || [],
-              },
-            }))
-          setFavorites((prev) => {
-            const mergedMap = new Map<string, FavoriteItem>()
-            dbFavorites.forEach((f) => mergedMap.set(f.place_id, f))
-            prev.forEach((f) => {
-              if (!mergedMap.has(f.place_id)) {
-                mergedMap.set(f.place_id, f)
-              }
-            })
-            const result = Array.from(mergedMap.values())
+        if (!error) {
+          if (data && data.length > 0) {
+            const dbFavorites: FavoriteItem[] = data
+              .filter((item: any) => item.places)
+              .map((item: any) => ({
+                id: item.id,
+                place_id: item.place_id,
+                created_at: item.created_at,
+                place: {
+                  id: item.places.id,
+                  name: item.places.name,
+                  image: item.places.image || "/img/card-sakura.png",
+                  rating: Number(item.places.rating) || 5.0,
+                  district: item.places.district || "TP. Hồ Chí Minh",
+                  address:
+                    item.places.address ||
+                    item.places.district ||
+                    "TP. Hồ Chí Minh",
+                  badge: item.places.badge || "Món ngon",
+                  tags: item.places.tags || [],
+                },
+              }))
+            const sanitized = sanitizeFavorites(dbFavorites)
+            setFavorites(sanitized)
             try {
-              localStorage.setItem(STORAGE_KEY, JSON.stringify(result))
+              localStorage.setItem(
+                getFavoritesStorageKey(currentUserId),
+                JSON.stringify(sanitized),
+              )
             } catch {}
-            return result
-          })
+          } else {
+            // Tài khoản mới hoặc chưa lưu quán nào trên Supabase
+            setFavorites([])
+            try {
+              localStorage.setItem(
+                getFavoritesStorageKey(currentUserId),
+                JSON.stringify([]),
+              )
+            } catch {}
+          }
         }
       } catch (err) {
         console.warn("[FavoritesContext] Sync error:", err)
@@ -215,14 +192,19 @@ export function FavoritesProvider({ children }: { children: ReactNode }) {
     }
 
     syncSupabaseFavorites()
-  }, [user])
-  const persistFavorites = useCallback((newFavs: FavoriteItem[]) => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(newFavs))
-    } catch (e) {
-      console.warn("Save favorites to localStorage failed", e)
-    }
-  }, [])
+  }, [user?.id])
+
+  const persistFavorites = useCallback(
+    (newFavs: FavoriteItem[]) => {
+      try {
+        const key = getFavoritesStorageKey(user?.id)
+        localStorage.setItem(key, JSON.stringify(newFavs))
+      } catch (e) {
+        console.warn("Save favorites to localStorage failed", e)
+      }
+    },
+    [user?.id],
+  )
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg)
     const t = setTimeout(() => {

@@ -3,6 +3,9 @@ export interface CoupleProfile {
   display_name: string
   avatar_url: string
   email?: string
+  location_name?: string | null
+  latitude?: number | null
+  longitude?: number | null
 }
 
 export interface Couple {

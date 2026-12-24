@@ -25,6 +25,7 @@ export interface TourStop {
   coordinate: { lat: number; lng: number }
   category: string
   imageUrl?: string
+  hours?: string | null
   priceRange?: string
   estimatedCostPerPerson?: number
   selectedDishes: string[]
@@ -54,6 +55,9 @@ export interface TourRouteSegment {
 }
 
 export interface TourCalculationResult {
+  /** Số phút từ lúc xuất phát đến từng quán, gồm cả thời gian ở các quán trước. */
+  arrivalMinutes: number[]
+  estimatedSegments: number
   orderedStops: TourStop[]
   segments: TourRouteSegment[]
   totalDistanceKm: number

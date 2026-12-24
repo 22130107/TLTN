@@ -25,6 +25,7 @@ import { useSearchParams } from "next/navigation"
 import { useAuth } from "@/contexts/AuthContext"
 import { EXPLORE_PLACES, type ExplorePlace } from "@/data/explorePlacesData"
 import { normalizeVietnamese } from "@/utils/vietnameseSearch"
+import { parsePriceRange } from "@/services/placePrices"
 import {
   getSavedUserLocation,
   saveUserLocation,
@@ -40,11 +41,13 @@ import ExplorePagination from "./ExplorePagination"
 export interface PlacesExplorerProps {
   className?: string
   initialPlaces?: ExplorePlace[]
+  categories?: {id:string; name:string}[]
 }
 
 export default function PlacesExplorer({
   className = "",
   initialPlaces,
+  categories,
 }: PlacesExplorerProps) {
   const { profile } = useAuth()
   const searchParams = useSearchParams()
@@ -53,6 +56,7 @@ export default function PlacesExplorer({
   const allPlaces =
     initialPlaces && initialPlaces.length > 0 ? initialPlaces : EXPLORE_PLACES
   const [searchQuery, setSearchQuery] = useState(urlQuery)
+  const [sort, setSort] = useState("rating")
   const [filter, setFilter] = useState<FilterState>({
     distance: "all",
     minDistance: 0,
@@ -93,10 +97,8 @@ export default function PlacesExplorer({
     setUserLocation(defaultLoc)
   }, [profile])
   useEffect(() => {
-    if (urlQuery) {
-      setSearchQuery(urlQuery)
-      setCurrentPage(1)
-    }
+    setSearchQuery(urlQuery)
+    setCurrentPage(1)
   }, [urlQuery])
 
   const [currentPage, setCurrentPage] = useState(1)
@@ -121,15 +123,16 @@ export default function PlacesExplorer({
       return {
         ...place,
         distance: dist,
+        avgPrice: place.priceRange === "unknown" ? Infinity : parsePriceRange(place.priceText).avgPrice,
         distanceText: formatDistanceText(dist),
       }
     })
   }, [allPlaces, userLocation])
 
   const filteredPlaces = useMemo(() => {
-    return placesWithCalculatedDistance.filter((place: ExplorePlace) => {
-      if (searchQuery.trim() !== "") {
-        const query = normalizeVietnamese(searchQuery)
+    const query = normalizeVietnamese(searchQuery.trim())
+    const results = placesWithCalculatedDistance.filter((place: ExplorePlace) => {
+      if (query) {
         const nameMatch = normalizeVietnamese(place.name).includes(query)
         const districtMatch = normalizeVietnamese(place.district).includes(
           query,
@@ -142,6 +145,7 @@ export default function PlacesExplorer({
 
         if (
           !nameMatch &&
+          !normalizeVietnamese(place.address || "").includes(query) &&
           !districtMatch &&
           !tagsMatch &&
           !descMatch &&
@@ -158,6 +162,7 @@ export default function PlacesExplorer({
       ) {
         if (place.distance > filter.maxDistance) return false
       }
+      if (filter.distance === "above-5" && place.distance <= 5) return false
       if (typeof filter.minDistance === "number" && filter.minDistance > 0) {
         if (place.distance < filter.minDistance) return false
       }
@@ -173,7 +178,6 @@ export default function PlacesExplorer({
           (place.distance <= 3 || place.distance > 5)
         )
           return false
-        if (filter.distance === "above-5" && place.distance <= 5) return false
       }
       if (
         filter.categories.length > 0 &&
@@ -193,7 +197,11 @@ export default function PlacesExplorer({
 
       return true
     })
-  }, [placesWithCalculatedDistance, filter, searchQuery])
+    if (sort === "distance") results.sort((a,b) => a.distance - b.distance)
+    if (sort === "price") results.sort((a,b) => (a.avgPrice ?? Infinity) - (b.avgPrice ?? Infinity))
+    if (sort === "rating") results.sort((a,b) => b.rating - a.rating)
+    return results
+  }, [placesWithCalculatedDistance, filter, searchQuery, sort])
 
   const totalPages = Math.ceil(filteredPlaces.length / PAGE_SIZE) || 1
 
@@ -212,6 +220,7 @@ export default function PlacesExplorer({
 
   const handleResetFilter = () => {
     setSearchQuery("")
+    setSort("rating")
     setFilter({
       distance: "all",
       minDistance: 0,
@@ -225,10 +234,7 @@ export default function PlacesExplorer({
 
   const miniMapPlaces = useMemo(() => {
     // Ưu tiên hiển thị tối đa 40 quán phù hợp bộ lọc để tối ưu hiệu năng Leaflet map
-    const source =
-      filteredPlaces.length > 0
-        ? filteredPlaces.slice(0, 40)
-        : allPlaces.slice(0, 40)
+    const source = filteredPlaces.slice(0, 40)
 
     return source.map((p) => {
       const coords = {
@@ -245,7 +251,7 @@ export default function PlacesExplorer({
         badge: p.badge,
       }
     })
-  }, [filteredPlaces, allPlaces])
+  }, [filteredPlaces])
 
   return (
     <div className={`w-full ${className}`}>
@@ -253,6 +259,7 @@ export default function PlacesExplorer({
         {}
         <div className="w-full shrink-0 lg:w-[280px] xl:w-[300px]">
           <ExploreSidebar
+            categories={categories}
             filter={filter}
             onFilterChange={(newF) => {
               setFilter(newF)
@@ -308,7 +315,7 @@ export default function PlacesExplorer({
               {searchQuery && (
                 <button
                   type="button"
-                  onClick={() => setSearchQuery("")}
+                  onClick={() => { setSearchQuery(""); setCurrentPage(1) }}
                   className="absolute inset-y-0 right-0 flex items-center pr-3 text-xs font-bold text-slate-400 hover:text-[#1E293B]"
                   aria-label="Xóa tìm kiếm"
                 >
@@ -327,25 +334,17 @@ export default function PlacesExplorer({
             </button>
           </div>
 
-          {}
-          {searchQuery.trim() !== "" && (
-            <div className="mb-4 flex items-center justify-between rounded-xl border border-[#1E293B] bg-[#FFF0ED] px-4 py-2.5 text-xs font-semibold text-[#1E293B] shadow-[1.5px_1.5px_0px_#1E293B]">
-              <span>
-                Tìm thấy{" "}
-                <strong className="text-[#FF5C77] font-bold">
-                  {filteredPlaces.length}
-                </strong>{" "}
-                quán ăn phù hợp cho từ khóa &ldquo;{searchQuery}&rdquo;
-              </span>
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                className="font-bold text-[#FF5C77] hover:underline cursor-pointer"
-              >
-                Xóa tìm kiếm
-              </button>
-            </div>
-          )}
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <span aria-live="polite" className="text-sm font-semibold text-slate-700">
+              <strong className="text-rose-700">{filteredPlaces.length.toLocaleString("vi-VN")}</strong> địa điểm phù hợp
+            </span>
+            <select className="rounded-full border border-slate-800 bg-white px-3 py-2 text-xs font-bold shadow-[1px_1px_0_#1E293B]"
+              aria-label="Sắp xếp địa điểm" value={sort} onChange={e => { setSort(e.target.value); setCurrentPage(1) }}>
+              <option value="rating">Đánh giá cao nhất</option>
+              <option value="distance">Gần bạn nhất</option>
+              <option value="price">Giá trung bình thấp nhất</option>
+            </select>
+          </div>
 
           {/* Cards Grid: 4 columns on large desktop, responsive */}
           {filteredPlaces.length > 0 ? (

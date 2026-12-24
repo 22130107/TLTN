@@ -6,6 +6,7 @@ import type {
   TourRouteSegment,
   TourCalculationResult,
 } from "@/types/tourPlanner"
+import { parseHours, visitFits, type TourWindow } from "@/services/tourHours"
 
 /**
  * Tính khoảng cách đường chim bay giữa 2 tọa độ (Haversine Formula) theo km
@@ -42,97 +43,145 @@ export function calculateFuelCost(
   return Math.round(totalLiters * config.fuelPricePerLiter)
 }
 
-/**
- * Sinh danh sách hoán vị các phần tử trong mảng (dành cho TSP)
- */
-function permute<T>(arr: T[]): T[][] {
-  if (arr.length <= 1) return [arr]
-  const result: T[][] = []
-  for (let i = 0; i < arr.length; i++) {
-    const current = arr[i]
-    const remaining = arr.slice(0, i).concat(arr.slice(i + 1))
-    const remainingPerms = permute(remaining)
-    for (const p of remainingPerms) {
-      result.push([current, ...p])
-    }
-  }
-  return result
+type Point = TourOrigin["coordinate"]
+
+// Same urban detour and average speed as the offline route estimate.
+export function estimateMinutes(km: number) {
+  return km === 0 ? 0 : Math.max(3, Math.round(Math.round(km * 13.5) / 10 / 28 * 60))
 }
 
-/**
- * Tối ưu hóa thứ tự các điểm dừng ẩm thực sao cho tổng quãng đường ngắn nhất (TSP)
- */
 export function optimizeTourStops(
-  startCoord: { lat: number; lng: number },
-  endCoord: { lat: number; lng: number },
-  stops: TourStop[],
+  start: Point, end: Point, stops: TourStop[], window?: TourWindow,
+  pickupMinutes = 0, returnMinutes = 0,
 ): TourStop[] {
-  if (stops.length <= 1) return [...stops]
-
-  // Đối với số lượng quán <= 6, chạy thuật toán vét cạn hoán vị tức thì (< 3ms)
-  const permutations = permute(stops)
-  let bestPerm = stops
-  let minTotalDistance = Infinity
-
-  for (const perm of permutations) {
-    let currentDistance = 0
-    let prev = startCoord
-
-    for (const stop of perm) {
-      currentDistance += calculateHaversineDistance(prev, stop.coordinate)
-      prev = stop.coordinate
+  const n = stops.length
+  if (n < 2) return [...stops]
+  const coords = [start, ...stops.map(stop => stop.coordinate), end]
+  const distances = coords.map(a => coords.map(b => calculateHaversineDistance(a, b)))
+  const order = stops.map((_, i) => i + 1)
+  let best = [...order]
+  const hours = stops.map(stop => parseHours(stop.hours))
+  const timed = window && (Number.isFinite(window.available) || hours.some(Boolean))
+  // Compare orders by infeasible visits, late return, then distance.
+  function evaluate(path: number[]) {
+    let elapsed = pickupMinutes, closed = 0, km = 0, prev = 0
+    for (const id of path) {
+      const distance = distances[prev][id]
+      km += distance
+      if (timed) {
+        elapsed += estimateMinutes(distance)
+        const stay = stops[id - 1].estimatedTimeMinutes
+        if (!visitFits(hours[id - 1], window.start + elapsed, stay)) closed++
+        elapsed += stay
+      }
+      prev = id
     }
-    currentDistance += calculateHaversineDistance(prev, endCoord)
-
-    if (currentDistance < minTotalDistance) {
-      minTotalDistance = currentDistance
-      bestPerm = perm
-    }
+    const last = distances[prev][n + 1]
+    const late = timed ? Math.max(0, elapsed + estimateMinutes(last) + returnMinutes - window.available) : 0
+    return { closed, late, km: km + last }
   }
 
-  return bestPerm
+  let score = evaluate(best)
+  function improve(path: number[]) {
+    const next = evaluate(path)
+    if (next.closed !== score.closed ? next.closed < score.closed :
+        next.late !== score.late ? next.late < score.late : next.km < score.km - 1e-8) {
+      best = [...path]
+      score = next
+      return true
+    }
+    return false
+  }
+  if (n <= 7) {
+    const visit = (i: number, last: number, distance: number) => {
+      if (!score.closed && !score.late && distance >= score.km) return
+      if (i === n) {
+        improve(order)
+        return
+      }
+      for (let j = i; j < n; j++) {
+        const next = order[j]
+        order[j] = order[i]
+        order[i] = next
+        visit(i + 1, next, distance + distances[last][next])
+        order[i] = order[j]
+        order[j] = next
+      }
+    }
+    visit(0, 0, 0)
+  } else if (timed) {
+    // Reversing a segment changes arrival times at all subsequent stops.
+    for (let pass = 0; pass < 12; pass++) {
+      let changed = false
+      const current = best
+      for (let i = 0; i < n - 1; i++) {
+        for (let j = i + 1; j < n; j++) {
+          const trial = [...current.slice(0, i), ...current.slice(i, j + 1).reverse(), ...current.slice(j + 1)]
+          if (improve(trial)) changed = true
+        }
+      }
+      if (!changed) break
+    }
+  } else {
+    // 2-opt giữ nguyên hai điểm đầu/cuối, chỉ đảo đoạn nếu rút ngắn đường đi.
+    for (let pass = 0; pass < 25; pass++) {
+      let gain = 0.001
+      let left = -1, right = -1
+      for (let i = 0; i < n - 1; i++) {
+        const a = best[i - 1] ?? 0, b = best[i]
+        for (let j = i + 1; j < n; j++) {
+          const c = best[j], d = best[j + 1] ?? n + 1
+          const saving = distances[a][b] + distances[c][d] - distances[a][c] - distances[b][d]
+          if (saving > gain) {
+            gain = saving
+            left = i
+            right = j
+          }
+        }
+      }
+      if (left < 0) break
+      best.splice(left, right - left + 1, ...best.slice(left, right + 1).reverse())
+    }
+  }
+  return best.map(id => stops[id - 1])
 }
 
-/**
- * Gọi API OSRM công khai để định tuyến đường phố giữa 2 tọa độ
- */
-async function fetchOsrmRoute(
-  from: { lat: number; lng: number },
-  to: { lat: number; lng: number },
-): Promise<{
-  distanceKm: number
-  durationMinutes: number
-  geometry: Array<[number, number]>
-} | null> {
+interface Station {
+  name: string
+  coord: Point
+  stop?: TourStop
+}
+
+function samePoint(a: Point, b: Point) {
+  return a.lat === b.lat && a.lng === b.lng
+}
+
+type Leg = { distance: number; duration: number; steps: {geometry: {coordinates: [number, number][]}}[] }
+
+// Một lần gọi cho cả hành trình để thời gian chờ không tăng theo số điểm.
+async function fetchRoute(coords: Point[]): Promise<Leg[] | null> {
+  if (coords.length < 2) return []
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 5500)
   try {
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 3500)
-
-    const url = `https://router.project-osrm.org/route/v1/driving/${from.lng},${from.lat};${to.lng},${to.lat}?overview=full&geometries=geojson`
-    const res = await fetch(url, { signal: controller.signal })
-    clearTimeout(timeoutId)
-
+    const path = coords.map(p => `${p.lng},${p.lat}`).join(";")
+    const res = await fetch(
+      `https://router.project-osrm.org/route/v1/driving/${path}?overview=false&geometries=geojson&steps=true`,
+      { signal: controller.signal },
+    )
     if (!res.ok) return null
-
-    const data = await res.json()
-    if (!data.routes || !data.routes[0]) return null
-
-    const route = data.routes[0]
-    const distanceKm = Math.round((route.distance / 1000) * 10) / 10
-    const durationMinutes = Math.round(route.duration / 60)
-
-    // OSRM trả về tọa độ [lng, lat], Leaflet yêu cầu [lat, lng]
-    const geometry: Array<[number, number]> = (
-      route.geometry.coordinates as Array<[number, number]>
-    ).map(([lng, lat]) => [lat, lng])
-
-    return {
-      distanceKm,
-      durationMinutes,
-      geometry,
-    }
+    const legs: Leg[] = (await res.json()).routes?.[0]?.legs
+    if (legs?.length !== coords.length - 1 || !legs.every(leg =>
+      Number.isFinite(leg.distance) && leg.distance >= 0 &&
+      Number.isFinite(leg.duration) && leg.duration >= 0 &&
+      leg.steps.length && leg.steps.every(step => step.geometry.coordinates.length &&
+        step.geometry.coordinates.every(([lng, lat]) => Number.isFinite(lng) && Number.isFinite(lat)))
+    )) return null
+    return legs
   } catch {
     return null
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -148,11 +197,7 @@ function createFallbackSegment(
   const directDistance = calculateHaversineDistance(from, to)
   // Hệ số 1.35x tính uốn khúc đường đô thị
   const distanceKm = Math.round(directDistance * 1.35 * 10) / 10
-  // Giả định tốc độ trung bình 28 km/h trong đô thị
-  const durationMinutes = Math.max(
-    3,
-    Math.round((distanceKm / 28) * 60),
-  )
+  const durationMinutes = estimateMinutes(directDistance)
 
   return {
     fromName,
@@ -174,6 +219,8 @@ export async function planFullTour(
   lover: LoverInfo,
   stops: TourStop[],
   vehicleConfig: TourVehicleConfig,
+  autoOrder = true,
+  window?: TourWindow,
 ): Promise<TourCalculationResult> {
   const myStartCoord = origin.coordinate
   const myStartName = origin.addressName || "Điểm xuất phát (Nhà bạn)"
@@ -188,17 +235,17 @@ export async function planFullTour(
   }
 
   // 1. Tối ưu hóa thứ tự các quán ăn
-  const orderedStops = optimizeTourStops(tourStartCoord, tourEndCoord, stops)
+  const orderedStops = autoOrder ? optimizeTourStops(
+    tourStartCoord, tourEndCoord, stops, window,
+    estimateMinutes(calculateHaversineDistance(myStartCoord, tourStartCoord)),
+    estimateMinutes(calculateHaversineDistance(tourEndCoord, myStartCoord)),
+  ) : [...stops]
 
   // 2. Tạo danh sách các trạm dừng tuần tự theo đúng logic
   // Chặng 1: Xuất phát -> Đón người thương (nếu có)
   // Chặng 2..N: Các quán ăn tối ưu
   // Chặng N+1: Chở người thương về nhà (nếu có)
   // Chặng N+2: Quay về điểm xuất phát
-  interface Station {
-    name: string
-    coord: { lat: number; lng: number }
-  }
 
   const stations: Station[] = []
   stations.push({ name: myStartName, coord: myStartCoord })
@@ -214,6 +261,7 @@ export async function planFullTour(
     stations.push({
       name: stop.placeName,
       coord: stop.coordinate,
+      stop,
     })
   }
 
@@ -229,72 +277,50 @@ export async function planFullTour(
     coord: myStartCoord,
   })
 
-  // 3. Định tuyến từng chặng
+  const coords = stations.map(s => s.coord).filter((coord, i) =>
+    !i || !samePoint(coord, stations[i - 1].coord))
+  const legs = await fetchRoute(coords)
   const segments: TourRouteSegment[] = []
-  const fullRoutePolyline: Array<[number, number]> = []
-
-  let totalDistanceKm = 0
+  const arrivalMinutes: number[] = []
   let totalDurationMinutes = 0
+  let totalActivityMinutes = 0
 
-  for (let i = 0; i < stations.length - 1; i++) {
-    const fromStation = stations[i]
-    const toStation = stations[i + 1]
-
-    // Nếu 2 trạm trùng nhau (ví dụ: đã đón từ đầu hoặc cùng vị trí), bỏ qua chặng 0km
-    if (
-      fromStation.coord.lat === toStation.coord.lat &&
-      fromStation.coord.lng === toStation.coord.lng
-    ) {
-      continue
+  for (let i = 1; i < stations.length; i++) {
+    const from = stations[i - 1], to = stations[i]
+    if (!samePoint(from.coord, to.coord)) {
+      const leg = legs?.[segments.length]
+      const segment: TourRouteSegment = leg ? {
+        fromName: from.name,
+        toName: to.name,
+        distanceKm: Math.round(leg.distance / 100) / 10,
+        durationMinutes: Math.ceil(leg.duration / 60),
+        geometry: leg.steps.flatMap(step => step.geometry.coordinates.map(
+          ([lng, lat]): [number, number] => [lat, lng],
+        )),
+      } : createFallbackSegment(from.coord, to.coord, from.name, to.name)
+      segments.push(segment)
+      totalDurationMinutes += segment.durationMinutes
     }
-
-    const osrmResult = await fetchOsrmRoute(
-      fromStation.coord,
-      toStation.coord,
-    )
-
-    if (osrmResult) {
-      segments.push({
-        fromName: fromStation.name,
-        toName: toStation.name,
-        distanceKm: osrmResult.distanceKm,
-        durationMinutes: osrmResult.durationMinutes,
-        geometry: osrmResult.geometry,
-      })
-      totalDistanceKm += osrmResult.distanceKm
-      totalDurationMinutes += osrmResult.durationMinutes
-      fullRoutePolyline.push(...osrmResult.geometry)
-    } else {
-      const fallback = createFallbackSegment(
-        fromStation.coord,
-        toStation.coord,
-        fromStation.name,
-        toStation.name,
-      )
-      segments.push(fallback)
-      totalDistanceKm += fallback.distanceKm
-      totalDurationMinutes += fallback.durationMinutes
-      fullRoutePolyline.push(...fallback.geometry)
+    // Hai quán cùng tọa độ vẫn cần hai khung giờ riêng.
+    if (to.stop) {
+      arrivalMinutes.push(totalDurationMinutes + totalActivityMinutes)
+      totalActivityMinutes += to.stop.estimatedTimeMinutes
     }
   }
-
-  totalDistanceKm = Math.round(totalDistanceKm * 10) / 10
-
-  // 4. Tính toán tổng thời gian trải nghiệm (ăn uống, thưởng thức tại các quán)
-  const totalActivityMinutes = orderedStops.reduce(
-    (sum, s) => sum + (s.estimatedTimeMinutes || 60),
-    0,
-  )
+  const totalDistanceKm = Math.round(segments.reduce((sum, seg) => sum + seg.distanceKm, 0) * 10) / 10
+  const fullRoutePolyline = segments.flatMap(seg => seg.geometry)
 
   // 5. Tính toán tiền xăng và chi phí ăn uống ước tính
   const estimatedFuelCost = calculateFuelCost(totalDistanceKm, vehicleConfig)
   const estimatedFoodCost = orderedStops.reduce((sum, s) => {
-    const costPerPerson = s.estimatedCostPerPerson || 65000
+    const costPerPerson = s.estimatedCostPerPerson ?? 55000
     return sum + costPerPerson * (vehicleConfig.passengerCount || 2)
   }, 0)
   const totalEstimatedCost = estimatedFuelCost + estimatedFoodCost
 
   return {
+    arrivalMinutes,
+    estimatedSegments: legs ? 0 : segments.length,
     orderedStops,
     segments,
     totalDistanceKm,

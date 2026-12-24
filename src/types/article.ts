@@ -17,6 +17,7 @@ export interface Article {
     author?: string
   }
   coverImage: string
+  gallery?: string[]
   category: ArticleCategory
   categoryLabel: string
   tags: string[]
@@ -37,6 +38,7 @@ export interface CreatePlaceArticleInput {
   category: ArticleCategory
   categoryLabel: string
   coverImage: string
+  gallery?: string[]
   excerpt: string
   content: string[]
   quoteText?: string

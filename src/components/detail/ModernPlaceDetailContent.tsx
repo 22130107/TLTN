@@ -3,6 +3,7 @@
 import Image from "next/image"
 import type { PlaceDetailModel } from "@/types/placeDetail"
 import PlaceArticlesSection from "./PlaceArticlesSection"
+import PlaceReviews from "./PlaceReviews"
 
 interface ModernPlaceDetailContentProps {
   place: PlaceDetailModel
@@ -144,7 +145,7 @@ export default function ModernPlaceDetailContent({
         </div>
       </div>
 
-      {/* 5. Community Articles & Food Experiences Section */}
+      <PlaceReviews placeId={place.id} />
       <PlaceArticlesSection place={place} />
     </div>
   )

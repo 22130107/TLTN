@@ -76,7 +76,11 @@ export interface ExecutionContext {
 }
 
 export interface Env {
+  CHAT_ROOMS?: DurableObjectNamespace
   CHAT_DB?: D1Database
   ENVIRONMENT?: string
   MAX_HISTORY_MESSAGES?: string
+  SUPABASE_URL?: string
+  SUPABASE_ANON_KEY?: string
+  ALLOWED_ORIGINS?: string
 }

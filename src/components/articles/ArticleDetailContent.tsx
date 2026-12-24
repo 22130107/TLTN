@@ -2,6 +2,7 @@ import Image from "next/image"
 import Link from "next/link"
 import type { Article } from "@/types/article"
 import { getPlaceDetail } from "@/utils/placeResolver"
+import ArticleGallery from "@/components/articles/ArticleGallery"
 
 interface ArticleDetailContentProps {
   article: Article
@@ -124,6 +125,15 @@ export default function ArticleDetailContent({
           ))}
         </div>
       </div>
+
+      {/* 2.5. Article Photo Gallery (if multiple or additional images exist) */}
+      {article.gallery && article.gallery.length > 0 && (
+        <ArticleGallery
+          images={article.gallery}
+          title={article.title}
+          coverImage={article.coverImage}
+        />
+      )}
 
       {/* 6. Author Bio Card */}
       <div className="rounded-3xl border-2 border-[#1E293B] bg-white p-6 shadow-[3px_3px_0px_#1E293B] flex flex-col sm:flex-row items-center sm:items-start gap-5">

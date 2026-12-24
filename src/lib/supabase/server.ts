@@ -29,8 +29,12 @@ export function createServerClient() {
 /**
  * Privileged Admin Supabase client using Service Role Key (Server-only, bypasses RLS)
  */
-export function createAdminClient() {
+export function createAdminClient(userToken?: string) {
   return createClient<Database>(supabaseUrl, supabaseServiceKey, {
+    // Khi không cấu hình service role, thực hiện truy vấn với quyền của người dùng.
+    global: userToken && !process.env.SUPABASE_SERVICE_ROLE_KEY
+      ? { headers: { Authorization: `Bearer ${userToken}` } }
+      : undefined,
     auth: {
       persistSession: false,
     },

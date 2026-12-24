@@ -1,16 +1,17 @@
 "use client"
 
 import { useState, useEffect } from "react"
-import { supabase } from "@/lib/supabase/client"
 import { useAuth } from "@/contexts/AuthContext"
-import type { Database } from "@/lib/supabase/types"
+import { createScheduleInDb } from "@/services/scheduleClientService"
+import { localDate } from "@/services/tourSchedule"
 import type { Itinerary } from "@/types/profile"
 
 export interface CreateScheduleModalProps {
   isOpen: boolean
   onClose: () => void
-  onSuccess: () => void
+  onSuccess: (itineraryId?: string) => void
   places: Array<{ id: string; name: string }>
+  defaultDate?: string
   defaultPlaceId?: string
   itineraries?: Itinerary[]
   defaultItineraryId?: string
@@ -22,6 +23,7 @@ export default function CreateScheduleModal({
   onSuccess,
   places,
   defaultPlaceId,
+  defaultDate,
   itineraries,
   defaultItineraryId,
 }: CreateScheduleModalProps) {
@@ -29,12 +31,9 @@ export default function CreateScheduleModal({
 
   const [placeId, setPlaceId] = useState(defaultPlaceId || places[0]?.id || "")
   const [itineraryId, setItineraryId] = useState(
-    defaultItineraryId || itineraries?.[0]?.id || "",
+    defaultItineraryId || "",
   )
-  const [scheduledDate, setScheduledDate] = useState(() => {
-    const today = new Date()
-    return today.toISOString().split("T")[0]
-  })
+  const [scheduledDate, setScheduledDate] = useState(() => localDate())
   const [timeSlot, setTimeSlot] = useState("18:30 - 20:00")
   const [partySize, setPartySize] = useState(2)
   const [notes, setNotes] = useState("")
@@ -49,18 +48,11 @@ export default function CreateScheduleModal({
         setPlaceId((prev) => prev || places[0].id)
       }
 
-      if (defaultItineraryId) {
-        setItineraryId(defaultItineraryId)
-      } else if (itineraries && itineraries.length > 0) {
-        setItineraryId((prev) => {
-          if (prev && itineraries.some((i) => i.id === prev)) return prev
-          const def = itineraries.find((i) => i.isDefault) || itineraries[0]
-          return def.id
-        })
-      }
+      setItineraryId(defaultItineraryId || "")
+      setScheduledDate(defaultDate || localDate())
       setErrorMsg("")
     }
-  }, [isOpen, defaultPlaceId, defaultItineraryId, itineraries, places])
+  }, [isOpen, defaultPlaceId, defaultItineraryId, defaultDate, places])
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -90,25 +82,22 @@ export default function CreateScheduleModal({
 
     try {
       setIsSubmitting(true)
-      const payload: Database["public"]["Tables"]["schedules"]["Insert"] = {
-        user_id: user.id,
-        place_id: placeId,
-        itinerary_id: itineraryId || null,
-        scheduled_date: scheduledDate,
-        time_slot: timeSlot,
-        party_size: partySize,
+      const res = await createScheduleInDb({
+        userId: user.id,
+        placeId,
+        itineraryId: itineraryId || null,
+        scheduledDate,
+        timeSlot,
+        partySize,
         status: "confirmed",
-        notes: notes.trim() || null,
-      }
-      const { error } = await supabase
-        .from("schedules")
-        .insert(payload as never)
+        notes: notes.trim() || undefined,
+      })
 
-      if (error) {
-        throw error
+      if (!res.success) {
+        throw new Error(res.error || "Không thể tạo lịch hẹn")
       }
 
-      onSuccess()
+      onSuccess(itineraryId || undefined)
       onClose()
     } catch (err: unknown) {
       const error = err as Error
@@ -195,14 +184,14 @@ export default function CreateScheduleModal({
           {itineraries && itineraries.length > 0 && (
             <div>
               <label className="block text-xs font-black text-[#1E293B] uppercase tracking-wider mb-1.5">
-                Chọn Lịch Trình <span className="text-rose-500">*</span>
+                Chọn lịch trình
               </label>
               <select
                 value={itineraryId}
                 onChange={(e) => setItineraryId(e.target.value)}
                 className="w-full rounded-2xl border-2 border-[#1E293B] bg-[#FFFDFC] px-3.5 py-2.5 text-sm font-bold text-[#1E293B] shadow-[2px_2px_0px_#1E293B] focus:outline-none focus:ring-2 focus:ring-[#FF5376] cursor-pointer"
-                required
               >
+                <option value="">Lịch hẹn lẻ</option>
                 {itineraries.map((it) => (
                   <option key={it.id} value={it.id}>
                     {it.title} {it.isDefault ? "(Mặc định)" : ""}

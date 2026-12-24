@@ -1,295 +1,133 @@
 "use client"
 
-import { useState, useRef, useEffect } from "react"
+import Link from "next/link"
+import { useEffect, useRef, useState } from "react"
+import { supabase } from "@/lib/supabase/client"
+import { useAuth } from "@/contexts/AuthContext"
+import { useFavorites } from "@/contexts/FavoritesContext"
 
-interface Message {
-  id: string
-  sender: "bot" | "me"
-  text?: string
-  isLike?: boolean
-  time?: string
-  status?: string
+interface Choice { href: string; title: string; detail?: string }
+interface Message { text: string; mine?: boolean; choices?: Choice[] }
+type Place = { id: string; name: string; district: string | null; price_range: string | null; tags: string[] | null }
+
+function normalize(text: string) {
+  return text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim()
 }
 
-const INITIAL_MESSAGES: Message[] = [
-  {
-    id: "time-1",
-    sender: "bot",
-    time: "Hôm nay",
-  },
-  {
-    id: "1",
-    sender: "bot",
-    text: "Xin chào bạn! Mình là Trợ lý HYUN ❤️",
-  },
-  {
-    id: "2",
-    sender: "bot",
-    text: "Bạn cần tìm quán ăn ngon chuẩn gu hay gợi ý điểm hẹn ở đâu hôm nay?",
-  },
-  {
-    id: "3",
-    sender: "me",
-    text: "Gợi ý cho mình vài điểm hẹn ẩm thực ngon nhé!",
-    status: "Đã gửi",
-  },
-  {
-    id: "4",
-    sender: "bot",
-    text: "Tuyệt vời! HYUN có Phở Bát Đàn (Hà Nội), Cơm Tấm Ba Ghiền (Sài Gòn), Lẩu Gà Lá É (Đà Lạt) và Bánh Xèo Bà Dưỡng (Đà Nẵng). Bạn muốn khám phá món nào trước nè?",
-  },
-]
-
-const BOT_REPLIES: Record<string, string> = {
-  phở: "Phở Bát Đàn ở phố cổ Hà Nội là lựa chọn chuẩn gu nhất đó bạn! Nước dùng thanh ngọt hầm xương trăm năm, thịt bò mềm thơm nức mũi.",
-  "cơm tấm":
-    "Ở Sài Gòn thì nhất định phải ghé Cơm Tấm Ba Ghiền nha! Miếng sườn nướng than hồng to ngập đĩa, bì chả thơm lừng khó cưỡng.",
-  "lẩu gà":
-    "Đêm Đà Lạt se lạnh mà ngồi quanh nồi Lẩu Gà Lá É Tao Ngộ nghi ngút khói thì ấm áp tuyệt đối luôn ạ!",
-  "bánh xèo":
-    "Bánh Xèo & Nem Lụi Bà Dưỡng tại Đà Nẵng với lớp vỏ giòn rụm và nước sốt gan đậu gia truyền ngon quên lối về!",
-  hẹn: "Bạn có thể mở menu ở góc trên bên phải và chọn mục 'Lịch hẹn' để lên lịch hẹn chuẩn gu cùng người thương nhé ❤️",
+const welcome: Message = {
+  text: "Bạn muốn ăn gì? Nhập món hoặc khu vực, ví dụ “cơm tấm Quận 1”. Mình cũng có thể mở danh sách quán đã lưu hoặc giúp bạn bắt đầu một Food Tour.",
 }
 
 export default function BotChatTab() {
-  const [inputVal, setInputVal] = useState("")
-  const [messages, setMessages] = useState<Message[]>(INITIAL_MESSAGES)
-  const [isTyping, setIsTyping] = useState(false)
-  const [callNotice, setCallNotice] = useState<string | null>(null)
-
-  const messagesEndRef = useRef<HTMLDivElement>(null)
-
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })
-  }
-
+  const { user, openAuthModal } = useAuth()
+  const { favorites } = useFavorites()
+  const [input, setInput] = useState("")
+  const [messages, setMessages] = useState<Message[]>([welcome])
+  const [busy, setBusy] = useState(false)
+  const list = useRef<HTMLDivElement>(null)
+  const catalog = useRef<Place[]>([])
+  const version = useRef(0)
   useEffect(() => {
-    scrollToBottom()
-  }, [messages, isTyping])
+    if (list.current) list.current.scrollTop = list.current.scrollHeight
+  }, [messages, busy])
 
-  const handleSend = (textToSend?: string) => {
-    const text = (textToSend ?? inputVal).trim()
-    if (!text) return
-
-    const now = new Date()
-    const timeStr = `${now.getHours().toString().padStart(2, "0")}:${now
-      .getMinutes()
-      .toString()
-      .padStart(2, "0")}`
-
-    const newMsg: Message = {
-      id: String(Date.now()),
-      sender: "me",
-      text,
-      status: `Đã gửi lúc ${timeStr}`,
+  async function reply(text: string): Promise<Message> {
+    const query = normalize(text)
+    if (/lich hen|lich trinh|food tour|hen ho|ngan sach/.test(query)) {
+      return {
+        text: "Chọn Lập Tour Hẹn Hò để đặt ngân sách, số người và khu vực. Bạn cũng có thể thêm từng quán vào lịch.",
+        choices: [{ href: "/schedule", title: "Mở lịch trình & bản đồ" }],
+      }
     }
-
-    setMessages((prev) => [...prev, newMsg])
-    if (!textToSend) setInputVal("")
-    setIsTyping(true)
-
-    setTimeout(() => {
-      const lower = text.toLowerCase()
-      let replyText =
-        "Cảm ơn bạn! HYUN luôn sẵn sàng đồng hành cùng bạn trên mọi hành trình ẩm thực chuẩn gu ❤️ Bạn cần mình hỗ trợ thêm gì không ạ?"
-
-      for (const [key, reply] of Object.entries(BOT_REPLIES)) {
-        if (lower.includes(key)) {
-          replyText = reply
-          break
-        }
+    if (/yeu thich|da luu/.test(query)) {
+      if (!user) return { text: "Bạn hãy đăng nhập để xem các quán đã lưu." }
+      return {
+        text: favorites.length ? "Các quán bạn đã lưu gần đây" : "Bạn chưa lưu quán nào. Nhấn biểu tượng tim tại quán bạn thích.",
+        choices: [...favorites.slice(0, 3).map(f => ({ href: "/places/" + f.place_id, title: f.place.name })),
+          { href: "/profile?tab=favorites", title: "Xem danh sách yêu thích" }],
       }
-
-      const botMsg: Message = {
-        id: String(Date.now() + 1),
-        sender: "bot",
-        text: replyText,
-      }
-
-      setMessages((prev) => [...prev, botMsg])
-      setIsTyping(false)
-    }, 900)
+    }
+    if (query === "xin chao" || query === "chao" || !query) return welcome
+    const words = query.replace(/\b(goi y|cho minh|tim quan|tim|minh muon an|o dau)\b/g, " ").trim().split(/\s+/)
+    if (!words[0]) return welcome
+    if (!catalog.current.length) {
+      const { data, error } = await supabase.from("places")
+        .select("id, name, district, price_range, tags").order("rating", { ascending: false })
+      if (error) throw error
+      catalog.current = data || []
+    }
+    const choices = catalog.current.filter(place => {
+      const tokens = new Set(normalize([place.name, place.district, ...(place.tags || [])].join(" ")).split(" "))
+      return words.every(word => tokens.has(word))
+    }).slice(0, 3).map(place => ({
+      title: place.name,
+      href: "/places/" + place.id,
+      detail: [place.district, place.price_range].filter(Boolean).join(" · "),
+    }))
+    return {
+      text: choices.length ? "Mình tìm được các quán sau. Chọn một quán để xem chi tiết." : "Chưa tìm thấy quán phù hợp. Thử tên món ngắn hơn hoặc chọn khu vực trong Khám phá.",
+      choices: choices.length ? choices : [{ title: "Khám phá địa điểm", href: "/places" }],
+    }
   }
 
-  const handleSendLike = () => {
-    const now = new Date()
-    const timeStr = `${now.getHours().toString().padStart(2, "0")}:${now
-      .getMinutes()
-      .toString()
-      .padStart(2, "0")}`
-
-    const likeMsg: Message = {
-      id: String(Date.now()),
-      sender: "me",
-      isLike: true,
-      status: `Đã gửi lúc ${timeStr}`,
+  async function send(value: string) {
+    const text = value.trim()
+    if (!text || busy) return
+    const generation = version.current
+    setBusy(true)
+    setInput("")
+    setMessages(prev => [...prev, { text, mine: true }])
+    try {
+      const result = await reply(text)
+      if (generation === version.current) setMessages(prev => [...prev, result])
+    } catch {
+      if (generation === version.current) setMessages(prev => [...prev, { text: "Chưa tải được danh sách quán. Hãy thử lại sau." }])
+    } finally {
+      if (generation === version.current) setBusy(false)
     }
-
-    setMessages((prev) => [...prev, likeMsg])
-    setIsTyping(true)
-
-    setTimeout(() => {
-      const botMsg: Message = {
-        id: String(Date.now() + 1),
-        sender: "bot",
-        text: "HYUN cảm ơn bạn đã thả tim! Chúc bạn có những buổi hẹn thật tuyệt vời ❤️",
-      }
-
-      setMessages((prev) => [...prev, botMsg])
-      setIsTyping(false)
-    }, 800)
-  }
-
-  const handleCallBack = () => {
-    setCallNotice("Đang kết nối tổng đài tư vấn HYUN...")
-    setTimeout(() => {
-      setCallNotice(null)
-    }, 2400)
   }
 
   return (
-    <div className="flex flex-1 flex-col overflow-hidden bg-[#161616]">
-      {/* Bot Assistant Notice Bar */}
-      <div className="flex items-center justify-between px-3 py-1.5 bg-[#1e1e1e] border-b border-white/10 text-white/70 text-xs">
-        <div className="flex items-center gap-1.5">
-          <span className="size-2 rounded-full bg-[#10b981]" />
-          <span className="text-[11.5px] text-white/80 font-medium">Trợ lý AI Ẩm thực 24/7</span>
-        </div>
-        <button
-          type="button"
-          onClick={handleCallBack}
-          title="Gọi hỗ trợ"
-          className="text-[11px] text-[#ff4b72] hover:underline cursor-pointer flex items-center gap-1"
-        >
-          <span>Tổng đài</span>
-          <span>📞</span>
-        </button>
+    <div className="flex min-h-0 flex-1 flex-col bg-[#161616] text-[13px] text-white">
+      <div className="flex items-center justify-between border-b border-white/10 px-4 py-2 text-xs">
+        <span className="font-semibold">Tra cứu địa điểm</span>
+        <button className="text-rose-300" onClick={() => {
+          version.current++
+          setInput("")
+          setBusy(false)
+          setMessages([welcome])
+        }}>Bắt đầu lại</button>
       </div>
-
-      {callNotice && (
-        <div className="bg-[#282828] text-white text-[11.5px] text-center py-1.5 px-3 border-b border-white/10 animate-fade-in">
-          {callNotice}
-        </div>
-      )}
-
-      {/* Messages Body */}
-      <div className="flex-1 overflow-y-auto custom-scrollbar p-3.5 space-y-2.5 bg-[#161616]">
-        {messages.map((m) => {
-          if (m.time) {
-            return (
-              <div
-                key={m.id}
-                className="text-center text-[10.5px] text-white/40 font-medium py-0.5"
-              >
-                {m.time}
-              </div>
-            )
-          }
-
-          if (m.sender === "bot") {
-            return (
-              <div key={m.id} className="flex items-end gap-2 max-w-[85%]">
-                <div className="flex size-6 items-center justify-center rounded-full bg-white/10 border border-white/15 text-[#ff4b72] shrink-0 mb-0.5 text-xs">
-                  🤖
-                </div>
-                <div className="bg-[#282828] text-[#f3f4f6] border border-white/5 px-3 py-2 rounded-[16px] rounded-tl-[4px] text-[13px] leading-[1.45] shadow-xs break-words">
-                  {m.text}
-                </div>
-              </div>
-            )
-          }
-
-          return (
-            <div key={m.id} className="flex flex-col items-end">
-              {m.isLike ? (
-                <div className="text-[#ff4b72] p-1 animate-scale-up text-3xl">
-                  ❤️
-                </div>
-              ) : (
-                <div className="max-w-[82%] px-3.5 py-2 rounded-[16px] rounded-tr-[4px] bg-gradient-to-r from-[#ff4b72] to-[#e63956] text-white text-[13px] leading-[1.45] shadow-sm break-words">
-                  {m.text}
-                </div>
-              )}
-              {m.status && (
-                <span className="text-[9.5px] text-white/40 mt-0.5 pr-1 font-normal">
-                  {m.status}
-                </span>
-              )}
-            </div>
-          )
-        })}
-
-        {isTyping && (
-          <div className="flex items-end gap-2 max-w-[80px]">
-            <div className="flex size-6 items-center justify-center rounded-full bg-white/10 border border-white/15 text-[#ff4b72] shrink-0 mb-0.5 text-xs">
-              🤖
-            </div>
-            <div className="flex items-center gap-1 px-2.5 py-2 rounded-[16px] bg-[#282828] border border-white/5">
-              <span className="size-1.5 rounded-full bg-[#ff4b72] animate-bounce" />
-              <span
-                className="size-1.5 rounded-full bg-[#ff4b72] animate-bounce"
-                style={{ animationDelay: "0.15s" }}
-              />
-              <span
-                className="size-1.5 rounded-full bg-[#ff4b72] animate-bounce"
-                style={{ animationDelay: "0.3s" }}
-              />
-            </div>
+      <div ref={list} role="log" aria-label="Trợ lý HYUN" className="flex-1 select-text space-y-3 overflow-y-auto p-3">
+        {messages.map((message, index) => (
+          <div key={index} className={message.mine ? "ml-auto max-w-[85%]" : "max-w-[92%]"}>
+            <p className={`break-words rounded-2xl px-3 py-2 ${message.mine ? "bg-[#bc294c]" : "bg-[#2b2b2b]"}`}>{message.text}</p>
+            {message.choices?.map(choice => (
+              <Link key={choice.href} href={choice.href} onClick={() => window.dispatchEvent(new Event("minimize-chatbox"))}
+                className="mt-1 block rounded-xl border border-rose-300/30 px-3 py-2 hover:bg-rose-300/10">
+                <span className="font-semibold text-rose-200">{choice.title} →</span>
+                {choice.detail && <span className="block text-xs text-white/70">{choice.detail}</span>}
+              </Link>
+            ))}
           </div>
-        )}
-        <div ref={messagesEndRef} />
+        ))}
+        {busy && <p className="text-white/70">Đang tìm quán…</p>}
       </div>
-
-      {/* Footer Input Bar */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault()
-          handleSend()
-        }}
-        className="flex items-center gap-1.5 px-3 py-2 bg-[#1e1e1e] border-t border-white/10"
-      >
-        <div className="flex-1 flex items-center bg-[#282828] border border-white/5 rounded-full px-3.5 py-1.5 focus-within:ring-1 focus-within:ring-[#ff4b72]/60 transition-all">
-          <input
-            type="text"
-            value={inputVal}
-            onChange={(e) => setInputVal(e.target.value)}
-            placeholder="Hỏi về món ăn, địa điểm..."
-            className="w-full bg-transparent text-[13px] text-white placeholder:text-white/40 focus:outline-none"
-          />
-          <button
-            type="button"
-            onClick={() => setInputVal((prev) => prev + " ❤️")}
-            title="Chèn biểu tượng tim"
-            className="text-white/40 hover:text-[#ff4b72] transition-colors shrink-0 ml-1.5 cursor-pointer text-sm"
-          >
-            ❤️
-          </button>
-        </div>
-
-        {inputVal.trim() ? (
-          <button
-            type="submit"
-            title="Gửi tin nhắn"
-            className="flex size-8 items-center justify-center rounded-full bg-gradient-to-r from-[#ff4b72] to-[#e63956] text-white hover:opacity-90 active:scale-95 transition-all cursor-pointer shrink-0 shadow-sm"
-          >
-            <svg
-              className="size-4 rotate-45 -translate-x-0.5"
-              viewBox="0 0 24 24"
-              fill="currentColor"
-            >
-              <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
-            </svg>
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={handleSendLike}
-            title="Gửi tim yêu thích"
-            className="flex size-8 items-center justify-center rounded-full text-[#ff4b72] hover:bg-white/10 hover:scale-110 active:scale-95 transition-all cursor-pointer shrink-0 text-xl"
-          >
-            ❤️
-          </button>
-        )}
+      <div className="flex flex-wrap gap-1 px-3 py-2">
+        {["Cơm tấm", "Cà phê", "Quán đã lưu", "Food Tour"].map(label => (
+          <button key={label} disabled={busy} onClick={() => {
+            if (!user && label === "Quán đã lưu") {
+              window.dispatchEvent(new Event("minimize-chatbox"))
+              openAuthModal("login")
+            } else void send(label)
+          }} className="rounded-full border border-white/25 px-2 py-1 text-[11px] hover:bg-white/10">{label}</button>
+        ))}
+      </div>
+      <form onSubmit={e => { e.preventDefault(); void send(input) }} className="flex gap-2 border-t border-white/15 p-3">
+        <input value={input} onChange={e => setInput(e.target.value)} maxLength={160} aria-label="Hỏi trợ lý HYUN"
+          placeholder="Nhập món hoặc khu vực…" className="min-w-0 flex-1 rounded-full bg-white/10 px-3 py-2" />
+        <button type="submit" disabled={!input.trim() || busy} className="rounded-full bg-rose-700 px-4 font-bold disabled:opacity-50">Gửi</button>
       </form>
     </div>
   )

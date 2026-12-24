@@ -1,5 +1,6 @@
 "use client"
 
+import { usePathname } from "next/navigation"
 import dynamic from "next/dynamic"
 
 const ChatBox = dynamic(() => import("@/components/ChatBox"), {
@@ -7,5 +8,6 @@ const ChatBox = dynamic(() => import("@/components/ChatBox"), {
 })
 
 export default function ChatBoxWrapper() {
-  return <ChatBox />
+  const path = usePathname()
+  return path === "/admin" ? null : <ChatBox />
 }

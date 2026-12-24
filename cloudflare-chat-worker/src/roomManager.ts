@@ -1,118 +1,119 @@
-import type { WsServerEvent } from "./types"
+import { getRecentMessages, isCoupleParticipant, saveMessage } from "./db.ts"
+import type { CoupleMessage, Env, WsClientAction, WsServerEvent } from "./types.ts"
 
-interface ClientSession {
-  ws: WebSocket
-  userId: string
+interface Session {
   coupleId: string
+  userId: string
 }
 
-class RoomManager {
-  // Map: coupleId -> Map<userId, Set<WebSocket>>
-  private rooms = new Map<string, Map<string, Set<WebSocket>>>()
+// One Durable Object per couple owns every socket, even across Worker instances.
+// Only the authenticated Worker can reach these internal endpoints.
+export class ChatRoom {
+  private state: DurableObjectState
+  private env: Env
 
-  addClient(coupleId: string, userId: string, ws: WebSocket): void {
-    if (!this.rooms.has(coupleId)) {
-      this.rooms.set(coupleId, new Map())
-    }
-
-    const coupleRoom = this.rooms.get(coupleId)!
-    if (!coupleRoom.has(userId)) {
-      coupleRoom.set(userId, new Set())
-    }
-
-    coupleRoom.get(userId)!.add(ws)
-
-    // Notify other partner that user came online
-    this.broadcastToRoom(coupleId, {
-      type: "partner_status",
-      isOnline: true,
-    }, userId)
+  constructor(state: DurableObjectState, env: Env) {
+    this.state = state
+    this.env = env
   }
 
-  removeClient(coupleId: string, userId: string, ws: WebSocket): void {
-    const coupleRoom = this.rooms.get(coupleId)
-    if (!coupleRoom) return
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url)
+    if (request.headers.get("Upgrade") === "websocket") {
+      const coupleId = url.searchParams.get("coupleId")
+      const userId = url.searchParams.get("userId")
+      if (!coupleId || !userId) return new Response(null, { status: 400 })
 
-    const userSockets = coupleRoom.get(userId)
-    if (userSockets) {
-      userSockets.delete(ws)
-      if (userSockets.size === 0) {
-        coupleRoom.delete(userId)
-        // User has no more active tabs -> notify partner that user is offline
-        this.broadcastToRoom(coupleId, {
-          type: "partner_status",
-          isOnline: false,
-        }, userId)
+      const [client, server] = Object.values(new WebSocketPair())
+      this.state.acceptWebSocket(server)
+      server.serializeAttachment({ coupleId, userId })
+      this.broadcast({ type: "partner_status", isOnline: true }, userId)
+      return new Response(null, { status: 101, webSocket: client })
+    }
+
+    if (url.pathname === "/message") {
+      const message = await request.json<CoupleMessage>()
+      this.broadcast({ type: "new_message", message })
+    } else if (url.pathname === "/close") {
+      for (const ws of this.state.getWebSockets()) {
+        ws.close(4001, "Couple separated")
       }
+    } else {
+      return new Response(null, { status: 404 })
     }
-
-    if (coupleRoom.size === 0) {
-      this.rooms.delete(coupleId)
-    }
+    return new Response(null, { status: 204 })
   }
 
-  isPartnerOnline(coupleId: string, currentUserId: string): boolean {
-    const coupleRoom = this.rooms.get(coupleId)
-    if (!coupleRoom) return false
-
-    for (const [userId, sockets] of coupleRoom.entries()) {
-      if (userId !== currentUserId && sockets.size > 0) {
-        return true
-      }
-    }
-    return false
-  }
-
-  broadcastToRoom(
-    coupleId: string,
-    event: WsServerEvent,
-    excludeUserId?: string
-  ): void {
-    const coupleRoom = this.rooms.get(coupleId)
-    if (!coupleRoom) return
-
-    const serialized = JSON.stringify(event)
-
-    for (const [userId, sockets] of coupleRoom.entries()) {
-      if (excludeUserId && userId === excludeUserId) {
-        continue
-      }
-
-      for (const ws of sockets) {
-        try {
-          // Cloudflare WebSocket readyState: 1 === OPEN
-          if (ws.readyState === 1) {
-            ws.send(serialized)
-          }
-        } catch (err) {
-          console.error("Error sending message to ws:", err)
-        }
-      }
-    }
-  }
-
-  sendToUser(
-    coupleId: string,
-    userId: string,
-    event: WsServerEvent
-  ): void {
-    const coupleRoom = this.rooms.get(coupleId)
-    if (!coupleRoom) return
-
-    const sockets = coupleRoom.get(userId)
-    if (!sockets) return
-
-    const serialized = JSON.stringify(event)
-    for (const ws of sockets) {
+  private broadcast(event: WsServerEvent, excludeUserId?: string) {
+    const data = JSON.stringify(event)
+    for (const ws of this.state.getWebSockets()) {
+      if (ws.readyState !== 1 || ws.deserializeAttachment().userId === excludeUserId) continue
       try {
-        if (ws.readyState === 1) {
-          ws.send(serialized)
-        }
+        ws.send(data)
       } catch (err) {
-        console.error("Error sending message to user ws:", err)
+        console.error("Could not send chat event", err)
       }
     }
   }
-}
 
-export const roomManager = new RoomManager()
+  async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
+    if (typeof data !== "string" || !data || data.length > 8192) return
+    const { coupleId, userId } = ws.deserializeAttachment() as Session
+    if (!(await isCoupleParticipant(this.env.CHAT_DB, coupleId, userId))) {
+      ws.close(4001, "Couple unavailable")
+      return
+    }
+
+    let action: WsClientAction
+    try {
+      action = JSON.parse(data)
+    } catch {
+      ws.send(JSON.stringify({ type: "error", message: "Malformed JSON payload" }))
+      return
+    }
+    switch (action?.type) {
+      case "join": {
+        const messages = await getRecentMessages(this.env.CHAT_DB, coupleId, 100)
+        const isOnline = this.state.getWebSockets().some(
+          other => other.readyState === 1 && other.deserializeAttachment().userId !== userId,
+        )
+        ws.send(JSON.stringify({ type: "history", messages }))
+        ws.send(JSON.stringify({ type: "partner_status", isOnline }))
+        break
+      }
+      case "message": {
+        if (typeof action.text !== "string" || !action.text.trim()) return
+        const message = await saveMessage(this.env.CHAT_DB, {
+          id: `msg-${crypto.randomUUID()}`,
+          couple_id: coupleId,
+          sender_id: userId,
+          text: action.text.trim().slice(0, 2000),
+          type: action.msgType === "heart" ? "heart" : "text",
+          status: "sent",
+          created_at: Date.now(),
+        })
+        this.broadcast({ type: "new_message", message })
+        break
+      }
+      case "typing":
+        this.broadcast({ type: "typing", userId, isTyping: !!action.isTyping }, userId)
+        break
+      case "heart_ping":
+        this.broadcast({ type: "heart_received", senderId: userId }, userId)
+        break
+    }
+  }
+
+  webSocketClose(ws: WebSocket) {
+    const { userId } = ws.deserializeAttachment() as Session
+    ws.close()
+    const stillOnline = this.state.getWebSockets().some(
+      other => other !== ws && other.readyState === 1 && other.deserializeAttachment().userId === userId,
+    )
+    if (!stillOnline) this.broadcast({ type: "partner_status", isOnline: false }, userId)
+  }
+
+  webSocketError(ws: WebSocket) {
+    this.webSocketClose(ws)
+  }
+}

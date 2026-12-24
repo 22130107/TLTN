@@ -7,6 +7,7 @@ import Image from "next/image"
 
 import { useRouter } from "next/navigation"
 
+import { api } from "@/lib/admin/client"
 import { useAuth } from "@/contexts/AuthContext"
 import { openChatBox } from "@/utils/chatBoxEvents"
 
@@ -25,6 +26,15 @@ export default function MainHeader({ activeTab = "home" }: MainHeaderProps) {
 
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
 
+  const [managerId, setManagerId] = useState("")
+  useEffect(() => {
+    if (!profileMenuOpen || !user) return
+    const controller = new AbortController()
+    api<{role:string; id:string}>("admin?area=access", "GET", undefined, controller.signal)
+      .then(actor => { if (!controller.signal.aborted) setManagerId(actor.role === "user" ? "" : actor.id) })
+      .catch(() => { if (!controller.signal.aborted) setManagerId("") })
+    return () => controller.abort()
+  }, [profileMenuOpen, user])
   const profileMenuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -213,6 +223,10 @@ export default function MainHeader({ activeTab = "home" }: MainHeaderProps) {
                   </div>
 
                   <nav className="flex flex-col gap-1">
+                    {managerId === user.id && <Link href="/admin" onClick={() => setProfileMenuOpen(false)}
+                      className="rounded-lg bg-rose-50 px-3 py-2 text-sm font-bold text-rose-800">Quản trị HYUN</Link>}
+                    <Link href="/feedback" onClick={() => setProfileMenuOpen(false)}
+                      className="rounded-lg px-3 py-2 text-sm font-semibold hover:bg-neutral-100">Góp ý và hỗ trợ</Link>
                     <Link
                       href="/profile"
                       onClick={() => setProfileMenuOpen(false)}

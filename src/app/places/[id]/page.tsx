@@ -1,6 +1,7 @@
 import type { Metadata } from "next"
 import Image from "next/image"
 import { notFound } from "next/navigation"
+import { PlaceReviewsProvider } from "@/components/detail/PlaceReviews"
 import MainHeader from "@/components/navigation/MainHeader"
 import MainFooter from "@/components/navigation/MainFooter"
 import ModernPlaceDetailHero from "@/components/detail/ModernPlaceDetailHero"
@@ -77,19 +78,21 @@ export default async function PlaceDetailPage({
 
         {/* Main Content Area */}
         <main className="mx-auto max-w-7xl px-4 pt-6 pb-16 sm:px-6 sm:pt-8 sm:pb-24 lg:px-8">
-          {/* Hero Header Block */}
-          <ModernPlaceDetailHero place={place} />
+          <PlaceReviewsProvider key={place.id} placeId={place.id}>
+            {/* Hero Header Block */}
+            <ModernPlaceDetailHero place={place} />
 
-          {/* 2-Column Responsive Layout */}
-          <div className="flex flex-col lg:flex-row gap-8 items-start">
-            {/* Left Column: Showcase Image, Story, Menu & Amenities */}
-            <div className="flex-1 min-w-0 w-full">
-              <ModernPlaceDetailContent place={place} />
+            {/* 2-Column Responsive Layout */}
+            <div className="flex flex-col lg:flex-row gap-8 items-start">
+              {/* Left Column: Showcase Image, Story, Menu & Amenities */}
+              <div className="flex-1 min-w-0 w-full">
+                <ModernPlaceDetailContent place={place} />
+              </div>
+
+              {/* Right Column: Sticky Quick Contact, Hours & Schedule Booking */}
+              <ModernPlaceDetailSidebar place={place} />
             </div>
-
-            {/* Right Column: Sticky Quick Contact, Hours & Schedule Booking */}
-            <ModernPlaceDetailSidebar place={place} />
-          </div>
+          </PlaceReviewsProvider>
 
           {/* Related Recommendations Carousel / Grid */}
           <ModernRelatedPlaces places={relatedPlaces} currentId={place.id} />

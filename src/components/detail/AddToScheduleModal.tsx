@@ -1,6 +1,7 @@
 "use client"
 
 import { useState, useEffect } from "react"
+import { localDate } from "@/services/tourSchedule"
 import { useAuth } from "@/contexts/AuthContext"
 import { createScheduleInDb } from "@/services/scheduleClientService"
 import {
@@ -44,7 +45,7 @@ export default function AddToScheduleModal({
   const [newItineraryTitle, setNewItineraryTitle] = useState("")
 
   const [scheduledDate, setScheduledDate] = useState(() => {
-    return new Date().toISOString().split("T")[0]
+    return localDate()
   })
   const [timeSlot, setTimeSlot] = useState("18:00 - 20:00")
   const [partySize, setPartySize] = useState(2)
@@ -57,12 +58,14 @@ export default function AddToScheduleModal({
   useEffect(() => {
     if (!isOpen) return
 
-    const today = new Date().toISOString().split("T")[0]
+    const today = localDate()
     setScheduledDate(today)
     setTimeSlot("18:00 - 20:00")
     setPartySize(2)
     setNotes("")
     setIsCreatingNew(false)
+    setSelectedItineraryId("")
+    setItineraries([])
     setNewItineraryTitle("")
     setErrorMsg("")
 
@@ -83,8 +86,8 @@ export default function AddToScheduleModal({
           setIsCreatingNew(true)
         }
       })
-      .catch((err) => {
-        console.error("[AddToScheduleModal] getUserItineraries error:", err)
+      .catch(() => {
+        if (isMounted) setErrorMsg("Không tải được lịch trình. Vui lòng mở lại để thử lại.")
       })
       .finally(() => {
         if (isMounted) {

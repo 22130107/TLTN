@@ -58,6 +58,7 @@ export interface FilterState {
 
 export interface ExploreSidebarProps {
   filter: FilterState
+  categories?: { id: string; name: string }[]
   onFilterChange: (newFilter: FilterState) => void
   userLocation: UserGeoPosition | null
   onLocationChange: (newLoc: UserGeoPosition) => void
@@ -67,6 +68,7 @@ export interface ExploreSidebarProps {
 
 export default function ExploreSidebar({
   filter,
+  categories,
   onFilterChange,
   userLocation,
   onLocationChange,
@@ -515,13 +517,13 @@ export default function ExploreSidebar({
           Loại hình
         </h3>
         <div className="space-y-2.5 text-xs font-medium text-[#1E293B]">
-          {[
+          {(categories?.length ? categories.map(c => ({id:c.id, label:c.name})) : [
             { id: "quan-an", label: "Quán ăn" },
             { id: "ca-phe", label: "Cà phê" },
             { id: "nha-hang", label: "Nhà hàng" },
             { id: "via-he", label: "Quán vỉa hè" },
             { id: "khac", label: "Khác" },
-          ].map((item) => (
+          ]).map((item) => (
             <label
               key={item.id}
               className="flex cursor-pointer items-center justify-between hover:text-[#E55067] transition-colors"
@@ -541,7 +543,7 @@ export default function ExploreSidebar({
       {}
       <div className="space-y-3">
         <h3 className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
-          Mức giá
+          Mức giá trung bình
         </h3>
         <div className="space-y-2.5 text-xs font-medium text-[#1E293B]">
           {[

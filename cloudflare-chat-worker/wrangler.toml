@@ -9,6 +9,17 @@ binding = "CHAT_DB"
 database_name = "hyun-couple-chat"
 database_id = "edb6e3c1-5a69-429c-a2ee-e224a683c5d5"
 
+[[durable_objects.bindings]]
+name = "CHAT_ROOMS"
+class_name = "ChatRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ChatRoom"]
+
 [vars]
 ENVIRONMENT = "production"
 MAX_HISTORY_MESSAGES = "100"
+SUPABASE_URL = "https://nntxnflffwqisxttoaiw.supabase.co"
+SUPABASE_ANON_KEY = "sb_publishable_SGaGUqtHob0oMg-f1uXoxQ_Y1_zxQvP"
+ALLOWED_ORIGINS = "https://tltn-hyun-d217.vercel.app,http://localhost:3000,http://127.0.0.1:3000"

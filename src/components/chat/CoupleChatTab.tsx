@@ -1,53 +1,21 @@
 "use client"
 
-// WebSocket Chat Client
-
-// Local state
-
-// Scroll to bottom on new message
-
-// Copy User ID
-
-// Send couple invite
-
-// Handle typing indicator
-
-// Send message
-
-// Handle unpair
-
-// Handle update anniversary date
-
-// Format message timestamp
-
-// Calculate days together safely
-
-// 1. STATE: Not Logged In
-
-// 2. STATE: Loading
-
-// 3. STATE: Logged in, but NOT PAIRED (Pairing Dashboard inside ChatBox)
-/* Your Connection Code */ /* Send Invite Form */ /* Incoming Requests */ /* Outgoing Requests */
-
-// 4. STATE: PAIRED (Real-time Couple Chat Area)
-/* Flying Hearts Animation Overlay */ /* Couple Status Bar */ /* Days Together Pill */ /* Settings Toggle */ /* Settings Overlay Drawer */ /* Unpair Confirmation Dialog */ /* Messages List Area */
-
-// Heart like message
-
-// Normal text message
-/* Partner Typing Dots */ /* Couple Chat Input Form */
-
 import { useState, useRef, useEffect } from "react"
 import { useAuth } from "@/contexts/AuthContext"
 import { useCouple } from "@/hooks/useCouple"
-import { useCoupleChat } from "@/hooks/useCoupleChat"
+import { daysTogether as countDays } from "@/services/chatMessages"
+import { localDate } from "@/services/tourSchedule"
+import type { useCoupleChat } from "@/hooks/useCoupleChat"
 import HeartAnimationOverlay from "@/components/couple/HeartAnimationOverlay"
 
-export default function CoupleChatTab() {
+export default function CoupleChatTab({ chat, visible }: {
+  chat: ReturnType<typeof useCoupleChat>
+  visible: boolean
+}) {
   const { user, openAuthModal } = useAuth()
   const {
     couple,
-    isLoading: isCoupleLoading,
+    isLoading: isCoupleLoading, error, refresh,
     incomingRequests,
     outgoingRequests,
     sendRequest,
@@ -65,7 +33,22 @@ export default function CoupleChatTab() {
     sendMessage,
     sendTyping,
     sendHeart,
-  } = useCoupleChat(couple?.id, user?.id)
+    loading, syncError, sync, retry, isConnected,
+  } = chat
+  const [actionError, setActionError] = useState("")
+  const [acting, setActing] = useState(false)
+  const [search, setSearch] = useState("")
+  const pinned = useRef(true)
+  const shown = messages.filter(m => m.text.toLowerCase().includes(search.trim().toLowerCase()))
+  const latestId = messages[messages.length - 1]?.id
+
+  async function act(handler: () => Promise<unknown>) {
+    setActionError("")
+    setActing(true)
+    try { await handler() }
+    catch (err) { setActionError(err instanceof Error ? err.message : "Không thể thực hiện thao tác.") }
+    finally { setActing(false) }
+  }
   const [inputText, setInputText] = useState("")
   const [partnerIdInput, setPartnerIdInput] = useState("")
   const [inviteStatus, setInviteStatus] = useState<{
@@ -91,11 +74,16 @@ export default function CoupleChatTab() {
     }
   }, [couple?.anniversary_date])
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })
-  }, [messages, partnerTyping])
-  const handleCopyId = () => {
+    if (visible && !search && pinned.current) messagesEndRef.current?.scrollIntoView({ block: "nearest" })
+  }, [visible, latestId, partnerTyping, search])
+  useEffect(() => () => {
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current)
+    sendTyping(false)
+  }, [sendTyping])
+  const handleCopyId = async () => {
     if (!user?.id) return
-    navigator.clipboard.writeText(user.id)
+    try { await navigator.clipboard.writeText(user.id) }
+    catch { setActionError("Hãy chọn và sao chép mã kết nối thủ công."); return }
     setCopiedId(true)
     setTimeout(() => setCopiedId(false), 2000)
   }
@@ -139,7 +127,9 @@ export default function CoupleChatTab() {
     e.preventDefault()
     if (!inputText.trim()) return
 
-    sendMessage(inputText.trim())
+    pinned.current = true
+    setSearch("")
+    void sendMessage(inputText.trim())
     setInputText("")
     sendTyping(false)
   }
@@ -150,7 +140,7 @@ export default function CoupleChatTab() {
       setShowUnpairConfirm(false)
       setShowSettings(false)
     } catch (err) {
-      console.error("Lỗi khi hủy ghép đôi:", err)
+      setActionError(err instanceof Error ? err.message : "Vui lòng thử lại.")
     } finally {
       setIsUnpairing(false)
     }
@@ -162,7 +152,7 @@ export default function CoupleChatTab() {
       await updateAnniversary(anniversaryDate)
       setShowSettings(false)
     } catch (err) {
-      console.error("Lỗi khi cập nhật ngày kỷ niệm:", err)
+      setActionError(err instanceof Error ? err.message : "Vui lòng thử lại.")
     } finally {
       setIsUpdatingDate(false)
     }
@@ -178,13 +168,13 @@ export default function CoupleChatTab() {
       return ""
     }
   }
-  const daysTogether = (() => {
-    if (!couple?.anniversary_date) return 1
-    const ts = new Date(couple.anniversary_date).getTime()
-    if (isNaN(ts)) return 1
-    const diff = Math.floor((Date.now() - ts) / (1000 * 60 * 60 * 24))
-    return Math.max(1, diff)
-  })()
+  const daysTogether = couple ? countDays(couple.anniversary_date) : 0
+  const feedback = (actionError || error) && (
+    <div role="alert" className="bg-red-950 px-3 py-2 text-xs text-rose-100">
+      {actionError || error}{" "}
+      <button className="underline" onClick={() => {setActionError(""); void refresh()}}>Tải lại</button>
+    </div>
+  )
   if (!user) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center p-6 text-center bg-[#161616]">
@@ -198,7 +188,10 @@ export default function CoupleChatTab() {
         </p>
         <button
           type="button"
-          onClick={() => openAuthModal("login")}
+          onClick={() => {
+            window.dispatchEvent(new Event("minimize-chatbox"))
+            openAuthModal("login")
+          }}
           className="mt-4 px-5 py-2 rounded-full bg-gradient-to-r from-[#ff4b72] to-[#e63956] text-white text-[13px] font-bold shadow-md hover:opacity-90 active:scale-95 transition-all cursor-pointer"
         >
           Đăng nhập ngay ❤️
@@ -219,6 +212,7 @@ export default function CoupleChatTab() {
   if (!couple) {
     return (
       <div className="flex flex-1 flex-col overflow-y-auto custom-scrollbar p-3.5 space-y-3.5 bg-[#161616] text-white text-xs">
+        {feedback}
         {}
         <div className="rounded-xl bg-[#222222] border border-white/10 p-3 shadow-xs">
           <span className="text-[11px] font-semibold text-white/60 uppercase tracking-wider block mb-1">
@@ -226,11 +220,10 @@ export default function CoupleChatTab() {
           </span>
           <div className="flex items-center gap-1.5 bg-[#181818] border border-white/5 rounded-lg p-1.5">
             <span
-              className="font-mono text-[11.5px] text-[#ff4b72] flex-1 truncate px-1"
+              className="font-mono text-[11.5px] text-rose-300 flex-1 break-all select-all px-1"
               title={user.id}
             >
-              {user.email ||
-                user.id}
+              {user.id}
             </span>
             <button
               type="button"
@@ -241,7 +234,7 @@ export default function CoupleChatTab() {
             </button>
           </div>
           <span className="text-[10.5px] text-white/40 block mt-1.5 leading-tight">
-            Gửi User ID hoặc Email này cho đối phương để kết nối cùng nhau.
+            Chia sẻ mã này với người bạn muốn ghép đôi.
           </span>
         </div>
 
@@ -321,14 +314,14 @@ export default function CoupleChatTab() {
                   <div className="flex gap-1.5 mt-0.5">
                     <button
                       type="button"
-                      onClick={() => acceptRequest(req.id)}
+                      disabled={acting} onClick={() => act(() => acceptRequest(req.id))}
                       className="flex-1 py-1 rounded bg-gradient-to-r from-[#ff4b72] to-[#e63956] text-white font-bold text-[11px] shadow-xs hover:opacity-90 cursor-pointer"
                     >
                       Đồng ý ❤️
                     </button>
                     <button
                       type="button"
-                      onClick={() => rejectRequest(req.id)}
+                      disabled={acting} onClick={() => act(() => rejectRequest(req.id))}
                       className="flex-1 py-1 rounded bg-white/10 hover:bg-white/15 text-white/70 text-[11px] font-medium cursor-pointer"
                     >
                       Từ chối
@@ -354,11 +347,11 @@ export default function CoupleChatTab() {
                   className="bg-[#181818] border border-white/5 rounded-lg p-2 flex items-center justify-between gap-2"
                 >
                   <span className="font-mono text-[11px] text-white/60 truncate flex-1">
-                    {req.receiver_id}
+                    {req.receiver_profile?.display_name || req.receiver_id}
                   </span>
                   <button
                     type="button"
-                    onClick={() => cancelRequest(req.id)}
+                    disabled={acting} onClick={() => act(() => cancelRequest(req.id))}
                     className="px-2 py-0.5 rounded bg-white/10 hover:bg-red-500/20 hover:text-red-300 text-[10.5px] text-white/60 cursor-pointer"
                   >
                     Hủy
@@ -381,6 +374,7 @@ export default function CoupleChatTab() {
   return (
     <div className="flex flex-1 flex-col overflow-hidden relative bg-[#161616]">
       {}
+      {feedback}
       <HeartAnimationOverlay triggerTimestamp={heartReceivedTimestamp} />
 
       {}
@@ -411,7 +405,7 @@ export default function CoupleChatTab() {
               ) : partnerOnline ? (
                 <span className="text-emerald-400 font-medium">Trực tuyến</span>
               ) : (
-                "Ngoại tuyến"
+                isConnected ? "Ngoại tuyến" : "Đồng bộ qua máy chủ"
               )}
             </span>
           </div>
@@ -475,6 +469,7 @@ export default function CoupleChatTab() {
                 <input
                   id="anniversary-date-input"
                   type="date"
+                  max={localDate()}
                   value={anniversaryDate}
                   onChange={(e) => setAnniversaryDate(e.target.value)}
                   className="bg-[#282828] border border-white/10 rounded-lg px-2.5 py-1 text-[12px] text-white focus:outline-none flex-1"
@@ -482,7 +477,7 @@ export default function CoupleChatTab() {
                 <button
                   type="button"
                   onClick={handleSaveAnniversary}
-                  disabled={isUpdatingDate}
+                  disabled={isUpdatingDate || !anniversaryDate || anniversaryDate > localDate()}
                   className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
                 >
                   {isUpdatingDate ? "..." : "Lưu"}
@@ -540,65 +535,49 @@ export default function CoupleChatTab() {
       )}
 
       {}
-      <div className="flex-1 overflow-y-auto custom-scrollbar p-3.5 space-y-2.5 bg-[#161616]">
-        {messages.length ===
-        0 ? (
-          <div className="flex h-full flex-col items-center justify-center text-center p-4">
-            <span className="text-3xl mb-2">💬</span>
-            <p className="text-[12px] text-white/50 leading-relaxed">
-              Chưa có tin nhắn nào.
-              <br />
-              Hãy gửi lời nhắn hoặc thả tim đến {partnerName} nhé!
-            </p>
-          </div>
-        ) : (
-          messages.map((m) => {
-            const isMe =
-              m.sender_id ===
-              user.id
-            if (
-              m.type ===
-              "heart"
-            ) {
-              return (
-                <div
-                  key={m.id}
-                  className={`flex flex-col ${
-                    isMe ? "items-end" : "items-start"
-                  }`}
-                >
-                  <div className="text-[#ff4b72] p-1 animate-scale-up text-3xl">
-                    ❤️
-                  </div>
-                  <span className="text-[10px] text-white/30 px-1">
-                    {formatTime(m.created_at)}
-                  </span>
+      {syncError && (
+        <div role="alert" className="bg-amber-950 p-2 text-xs text-amber-100">
+          Chưa đồng bộ được tin nhắn. <button className="underline" onClick={sync}>Thử lại</button>
+        </div>
+      )}
+      {(messages.length > 0 || search) && (
+        <input type="search" aria-label="Tìm tin nhắn" placeholder="Tìm trong cuộc trò chuyện"
+          value={search} onChange={e => setSearch(e.target.value)}
+          className="mx-3 mt-2 rounded-lg bg-white/10 px-3 py-1.5 text-xs text-white placeholder:text-white/60" />
+      )}
+      <div role="log" aria-label="Cuộc trò chuyện"
+        onScroll={e => {
+          const el = e.currentTarget
+          pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 70
+        }}
+        className="min-h-0 flex-1 select-text overflow-y-auto custom-scrollbar p-3.5 space-y-2.5 bg-[#161616]">
+        {shown.length === 0 ? (
+          <p className="flex h-full items-center justify-center text-center text-xs text-white/70">
+            {loading ? "Đang tải tin nhắn…" : search ? "Không có tin nhắn phù hợp." : syncError ? "Chưa tải được lịch sử." : "Gửi lời nhắn đầu tiên đến " + partnerName + " nhé!"}
+          </p>
+        ) : shown.map((m, index) => {
+          const mine = m.sender_id === user.id
+          const date = new Date(m.created_at).toLocaleDateString("vi-VN")
+          const newDay = !index || new Date(shown[index - 1].created_at).toLocaleDateString("vi-VN") !== date
+          return (
+            <div key={m.id}>
+              {newDay && <p className="mb-2 text-center text-[11px] text-white/50">{date}</p>}
+              <div className={`flex flex-col ${mine ? "items-end" : "items-start"}`}>
+                <div className={m.type === "heart" ? "p-1 text-3xl" :
+                  "max-w-[85%] whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-[13px] text-white " +
+                  (mine ? "rounded-tr-sm bg-[#c32d52]" : "rounded-tl-sm bg-[#303030]")}>
+                  {m.type === "heart" ? "❤️" : m.text}
                 </div>
-              )
-            }
-            return (
-              <div
-                key={m.id}
-                className={`flex flex-col ${
-                  isMe ? "items-end" : "items-start"
-                }`}
-              >
-                <div
-                  className={`max-w-[82%] px-3.5 py-2 rounded-[18px] text-[13px] leading-[1.45] shadow-xs break-words ${
-                    isMe
-                      ? "rounded-tr-[4px] bg-gradient-to-r from-[#ff4b72] to-[#e63956] text-white"
-                      : "rounded-tl-[4px] bg-[#282828] border border-white/5 text-[#f3f4f6]"
-                  }`}
-                >
-                  {m.text}
-                </div>
-                <span className="text-[9.5px] text-white/35 mt-0.5 px-1 font-normal">
+                <div className="mt-1 px-1 text-[10px] text-white/60">
                   {formatTime(m.created_at)}
-                </span>
+                  {mine && (m.delivery === "failed"
+                    ? <button className="ml-2 font-bold text-rose-300 underline" onClick={() => retry(m)}>Gửi lỗi · Thử lại</button>
+                    : m.delivery === "sending" ? " · Đang gửi…" : " · Đã gửi")}
+                </div>
               </div>
-            )
-          })
-        )}
+            </div>
+          )
+        })}
 
         {}
         {partnerTyping && (
@@ -630,12 +609,14 @@ export default function CoupleChatTab() {
             type="text"
             value={inputText}
             onChange={handleInputChange}
+            maxLength={2000}
+            aria-label="Nội dung tin nhắn"
             placeholder="Nhắn gửi yêu thương..."
             className="w-full bg-transparent text-[13px] text-white placeholder:text-white/40 focus:outline-none"
           />
           <button
             type="button"
-            onClick={() => setInputText((prev) => prev + " ❤️")}
+            onClick={() => setInputText((prev) => (prev + " ❤️").slice(0, 2000))}
             title="Chèn biểu tượng tim"
             className="text-white/40 hover:text-[#ff4b72] transition-colors shrink-0 ml-1.5 cursor-pointer text-sm"
           >

@@ -13,56 +13,71 @@ export interface UpdateScheduleInput {
   notes?: string
 }
 
+async function getAuthHeader(): Promise<Record<string, string>> {
+  try {
+    const { data } = await supabase.auth.getSession()
+    const token = data?.session?.access_token
+    return token ? { Authorization: `Bearer ${token}` } : {}
+  } catch {
+    return {}
+  }
+}
+
 /**
  * Cập nhật thông tin lịch hẹn trong Supabase DB
+ * Ưu tiên gọi Server API (/api/schedules) để tránh bị chặn bởi RLS
  */
 export async function updateScheduleInDb(
   id: string,
   input: UpdateScheduleInput,
 ): Promise<{ success: boolean; error?: string }> {
+  // 1. Thử qua Server API
   try {
-    const updatePayload: Record<string, unknown> = {
-      updated_at: new Date().toISOString(),
-    }
+    const authHeader = await getAuthHeader()
+    const res = await fetch("/api/schedules", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeader,
+      },
+      body: JSON.stringify({ id, ...input }),
+    })
 
-    if (input.placeId) updatePayload.place_id = input.placeId
-    if (input.itineraryId !== undefined)
-      updatePayload.itinerary_id = input.itineraryId
-    if (input.scheduledDate) updatePayload.scheduled_date = input.scheduledDate
-    if (input.timeSlot) updatePayload.time_slot = input.timeSlot
-    if (typeof input.partySize === "number")
-      updatePayload.party_size = input.partySize
-    if (input.status) updatePayload.status = input.status
-    if (input.notes !== undefined) updatePayload.notes = input.notes
-
-    const { error } = await supabase
-      .from("schedules")
-      .update(updatePayload as never)
-      .eq("id", id)
-
-    if (error) {
-      console.error("[scheduleClientService] update error:", error)
-      return { success: false, error: error.message }
-    }
-
-    return { success: true }
-  } catch (err) {
-    return {
-      success: false,
-      error:
-        err instanceof Error
-          ? err.message
-          : "Lỗi không xác định khi cập nhật lịch hẹn",
-    }
+    const data = await res.json()
+    if (res.ok && data.success) return { success: true }
+    return { success: false, error: data.error || "Không thể cập nhật lịch hẹn" }
+  } catch {
+    return { success: false, error: "Không thể kết nối để cập nhật lịch hẹn." }
   }
 }
 
 /**
- * Xóa vĩnh viễn lịch hẹn khỏi Supabase DB
+ * Xóa vĩnh viễn 1 điểm hẹn khỏi Supabase DB
+ * Ưu tiên gọi Server API (/api/schedules) để tránh bị chặn bởi RLS
  */
 export async function deleteScheduleInDb(
   id: string,
 ): Promise<{ success: boolean; error?: string }> {
+  // 1. Thử qua Server API
+  try {
+    const authHeader = await getAuthHeader()
+    const res = await fetch(`/api/schedules?id=${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: authHeader,
+    })
+
+    if (res.ok) {
+      const data = await res.json()
+      if (data.success) {
+        return { success: true }
+      }
+      return { success: false, error: data.error || "Không thể xóa lịch hẹn" }
+    }
+  } catch (apiErr) {
+    console.warn("[scheduleClientService] DELETE fallback to direct client:", apiErr)
+  }
+
+  // 2. Fallback Supabase Client
   try {
     const { error } = await supabase.from("schedules").delete().eq("id", id)
 
@@ -79,6 +94,55 @@ export async function deleteScheduleInDb(
         err instanceof Error
           ? err.message
           : "Lỗi không xác định khi xóa lịch hẹn",
+    }
+  }
+}
+
+/**
+ * Xóa toàn bộ lịch trình hiện tại của người dùng (làm sạch để bắt đầu tour mới)
+ */
+export async function clearAllUserSchedulesInDb(): Promise<{
+  success: boolean
+  error?: string
+}> {
+  try {
+    const authHeader = await getAuthHeader()
+    const res = await fetch("/api/schedules?action=clear_all", {
+      method: "DELETE",
+      headers: authHeader,
+    })
+
+    if (res.ok) {
+      const data = await res.json()
+      if (data.success) {
+        return { success: true }
+      }
+      return {
+        success: false,
+        error: data.error || "Không thể làm sạch lịch trình",
+      }
+    }
+
+    // Fallback qua client Supabase
+    const { data: sessionData } = await supabase.auth.getSession()
+    const userId = sessionData?.session?.user?.id
+    if (userId) {
+      const { error } = await supabase
+        .from("schedules")
+        .delete()
+        .eq("user_id", userId)
+      if (error) return { success: false, error: error.message }
+      return { success: true }
+    }
+
+    return { success: false, error: "Chưa đăng nhập" }
+  } catch (err) {
+    return {
+      success: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Lỗi không xác định khi làm sạch lịch trình",
     }
   }
 }
@@ -104,74 +168,37 @@ export async function createBatchSchedulesInDb(
     return { success: true, insertedCount: 0 }
   }
 
+  const result = await insertSchedules(items)
+  return { ...result, insertedCount: result.ids.length }
+}
+
+// Chỉ gửi một lần. Gửi lại khi mất phản hồi có thể tạo trùng cả tour.
+async function insertSchedules(items: CreateScheduleInput[]): Promise<{
+  success: boolean
+  ids: string[]
+  error?: string
+}> {
   try {
-    const payloads = items.map((item) => ({
-      user_id: item.userId,
-      place_id: item.placeId,
-      itinerary_id: item.itineraryId || null,
-      scheduled_date: item.scheduledDate,
-      time_slot: item.timeSlot,
-      party_size: item.partySize,
-      status: item.status || "confirmed",
-      notes: item.notes ? item.notes.trim() : null,
-    }))
-
-    const { data, error } = await supabase
-      .from("schedules")
-      .insert(payloads as never)
-      .select("id")
-
-    if (error) {
-      console.error("[scheduleClientService] createBatch error:", error)
-      return { success: false, insertedCount: 0, error: error.message }
+    const res = await fetch("/api/schedules", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(await getAuthHeader()) },
+      body: JSON.stringify({ items }),
+    })
+    const data = await res.json()
+    if (!res.ok || !data.success || data.ids?.length !== items.length) {
+      return { success: false, ids: [], error: data.error || "Không thể lưu đủ điểm đến." }
     }
-
-    return { success: true, insertedCount: data ? data.length : items.length }
-  } catch (err) {
-    return {
-      success: false,
-      insertedCount: 0,
-      error:
-        err instanceof Error ? err.message : "Lỗi khi lưu các chặng lịch hẹn",
-    }
+    return { success: true, ids: data.ids }
+  } catch {
+    return { success: false, ids: [], error: "Mất kết nối. Hãy kiểm tra lịch đã lưu trước khi thử lại." }
   }
 }
 
-/**
- * Tạo 1 chặng lịch hẹn đơn lẻ vào Supabase DB
- */
 export async function createScheduleInDb(
   item: CreateScheduleInput,
 ): Promise<{ success: boolean; id?: string; error?: string }> {
-  try {
-    const { data, error } = await supabase
-      .from("schedules")
-      .insert({
-        user_id: item.userId,
-        place_id: item.placeId,
-        itinerary_id: item.itineraryId || null,
-        scheduled_date: item.scheduledDate,
-        time_slot: item.timeSlot,
-        party_size: item.partySize,
-        status: item.status || "confirmed",
-        notes: item.notes ? item.notes.trim() : null,
-      } as never)
-      .select("id")
-      .single()
-
-    if (error) {
-      console.error("[scheduleClientService] createSchedule error:", error)
-      return { success: false, error: error.message }
-    }
-
-    return { success: true, id: (data as unknown as { id: string })?.id }
-  } catch (err) {
-    return {
-      success: false,
-      error:
-        err instanceof Error ? err.message : "Lỗi khi lưu lịch hẹn vào cơ sở dữ liệu",
-    }
-  }
+  const result = await insertSchedules([item])
+  return { success: result.success, id: result.ids[0], error: result.error }
 }
 
 /**

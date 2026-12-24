@@ -1,13 +1,16 @@
 export const dynamic = "force-dynamic"
 
 import { NextRequest, NextResponse } from "next/server"
-import { createServerClient, isSupabaseConfigured } from "@/lib/supabase/server"
+import { createAdminClient, isSupabaseConfigured } from "@/lib/supabase/server"
+import { getAuthenticatedServerUser } from "@/lib/supabase/authServer"
 
 interface LocalProfile {
   id: string
   display_name: string
   avatar_url: string
-  email?: string
+  location_name?: string | null
+  latitude?: number | null
+  longitude?: number | null
 }
 
 interface LocalCouple {
@@ -34,20 +37,12 @@ interface LocalRequest {
   receiver_profile?: LocalProfile
 }
 
-interface LocalMessage {
-  id: string
-  couple_id: string
-  sender_id: string
-  text: string
-  type: "text" | "heart" | "image"
-  status?: "sent" | "delivered" | "read"
-  created_at: number
+function workerFailure(result: { status: number; data: any }) {
+  return NextResponse.json(
+    { success: false, error: result.data?.error || "Chưa kết nối được máy chủ chat. Hãy thử lại." },
+    { status: result.status >= 400 ? result.status : 503 },
+  )
 }
-
-// In-memory store for dev / fallback when CF worker is not running
-const memoryCouples = new Map<string, LocalCouple>()
-const memoryRequests = new Map<string, LocalRequest>()
-const memoryMessages = new Map<string, LocalMessage[]>()
 
 const CF_WORKER_HTTP_URL =
   process.env.CF_CHAT_WORKER_URL ||
@@ -55,76 +50,14 @@ const CF_WORKER_HTTP_URL =
   "http://127.0.0.1:8787"
 
 /**
- * Trích xuất và xác thực danh tính người dùng qua Supabase JWT Access Token
- */
-async function getAuthenticatedUser(
-  req: NextRequest,
-): Promise<{ id: string; email?: string } | null> {
-  if (!isSupabaseConfigured) {
-    return null
-  }
-
-  const authHeader = req.headers.get("authorization")
-  const token = authHeader?.replace(/^Bearer\s+/i, "")
-
-  if (token) {
-    try {
-      const serverSupabase = createServerClient()
-      const {
-        data: { user },
-        error,
-      } = await serverSupabase.auth.getUser(token)
-      if (user && !error) {
-        return { id: user.id, email: user.email }
-      }
-    } catch {
-      return null
-    }
-  }
-
-  // Cookie fallback nếu token gửi qua cookie Supabase
-  const cookieHeader = req.headers.get("cookie") || ""
-  if (cookieHeader.includes("sb-") && cookieHeader.includes("auth-token")) {
-    try {
-      const match = cookieHeader.match(/sb-[^=]+-auth-token=([^;]+)/)
-      if (match) {
-        const raw = decodeURIComponent(match[1])
-        const parsed = JSON.parse(raw)
-        const accessToken = Array.isArray(parsed)
-          ? parsed[0]
-          : parsed?.access_token
-        if (accessToken) {
-          const serverSupabase = createServerClient()
-          const {
-            data: { user },
-            error,
-          } = await serverSupabase.auth.getUser(accessToken)
-          if (user && !error) {
-            return { id: user.id, email: user.email }
-          }
-        }
-      }
-    } catch {}
-  }
-
-  return null
-}
-
-/**
  * Kiểm tra xem người dùng có phải là 1 trong 2 người thuộc cặp đôi này hay không
  */
 async function isCoupleParticipant(
   coupleId: string,
   userId: string,
-  authHeader?: string | null,
+  authHeader: string,
 ): Promise<boolean> {
-  // 1. Kiểm tra trong bộ nhớ local fallback
-  const c = memoryCouples.get(coupleId)
-  if (c && (c.user_1 === userId || c.user_2 === userId)) {
-    return true
-  }
-
-  // 2. Kiểm tra qua Cloudflare Worker (nơi lưu trữ couples trong D1 thực tế)
+  // 1. Kiểm tra qua Cloudflare Worker (nguồn dữ liệu chính)
   try {
     const workerRes = await forwardToWorker(
       `/api/couple/status?userId=${encodeURIComponent(userId)}`,
@@ -136,13 +69,12 @@ async function isCoupleParticipant(
       const activeCouple = workerRes.data.couple
       if (
         activeCouple &&
-        (activeCouple.id === coupleId ||
-          activeCouple.user_1 === userId ||
-          activeCouple.user_2 === userId)
+        activeCouple.id === coupleId &&
+        (activeCouple.user_1 === userId || activeCouple.user_2 === userId)
       ) {
-        memoryCouples.set(coupleId, activeCouple)
         return true
       }
+      return false
     }
   } catch (err) {
     console.warn("[isCoupleParticipant] Cloudflare check error:", err)
@@ -152,36 +84,66 @@ async function isCoupleParticipant(
 }
 
 /**
- * Lấy thông tin hồ sơ rút gọn từ Supabase profiles table
+ * Lấy thông tin hồ sơ rút gọn (không lộ PII email/phone) bằng Admin Client trên server
  */
-async function getProfile(userIdOrEmail: string): Promise<LocalProfile | null> {
+async function getProfile(userIdOrEmail: string, includeLocation = false): Promise<LocalProfile | null> {
   try {
-    const serverSupabase = createServerClient()
-    const isEmail = userIdOrEmail.includes("@")
-    const query = serverSupabase
-      .from("profiles")
-      .select("id, display_name, avatar_url, email")
-
-    const { data, error } = isEmail
-      ? await query.ilike("email", userIdOrEmail.trim()).maybeSingle()
-      : await query.eq("id", userIdOrEmail.trim()).maybeSingle()
-
+    const adminSupabase = createAdminClient()
+    const trimmed = userIdOrEmail.trim()
+    const isEmail = trimmed.includes("@")
+    const lookup = (columns: string) => {
+      const query = adminSupabase.from("profiles").select(columns)
+      return isEmail
+        ? query.eq("email", trimmed.toLowerCase()).maybeSingle()
+        : query.eq("id", trimmed).maybeSingle()
+    }
+    const basic = "id, display_name, avatar_url"
+    let result = await lookup(includeLocation ? basic + ", location_name, latitude, longitude" : basic)
+    if (includeLocation && result.error) result = await lookup(basic)
+    const { data, error } = result
     if (error || !data) {
       return null
     }
 
-    const row = data as {
+    const row = data as unknown as {
       id: string
       display_name: string | null
       avatar_url: string | null
-      email: string | null
+      location_name?: string | null
+      latitude?: number | null
+      longitude?: number | null
+    }
+
+    if (!includeLocation) {
+      return {
+        id: row.id,
+        display_name: row.display_name || "Thực khách HYUN",
+        avatar_url: row.avatar_url || "/img/profile-avatar.png",
+      }
+    }
+    let location_name = row.location_name || null
+    let latitude = row.latitude ? Number(row.latitude) : null
+    let longitude = row.longitude ? Number(row.longitude) : null
+
+    // Nếu chưa có vị trí trong bảng profiles, thử truy vấn Auth user_metadata
+    if (row.location_name !== "" && (!location_name || !latitude || !longitude) && row.id) {
+      try {
+        const { data: authUserData } =
+          await adminSupabase.auth.admin.getUserById(row.id)
+        const meta = authUserData?.user?.user_metadata || {}
+        if (!location_name && meta.location_name) location_name = meta.location_name
+        if (!latitude && meta.latitude) latitude = Number(meta.latitude)
+        if (!longitude && meta.longitude) longitude = Number(meta.longitude)
+      } catch {}
     }
 
     return {
       id: row.id,
       display_name: row.display_name || "Thực khách HYUN",
       avatar_url: row.avatar_url || "/img/profile-avatar.png",
-      email: row.email || undefined,
+      location_name: location_name || null,
+      latitude: latitude || null,
+      longitude: longitude || null,
     }
   } catch (err) {
     console.warn("[API Couple] Failed to query Supabase profile:", err)
@@ -190,7 +152,7 @@ async function getProfile(userIdOrEmail: string): Promise<LocalProfile | null> {
 }
 
 /**
- * Chuyển tiếp request đến Cloudflare Worker
+ * Chuyển tiếp request đến Cloudflare Worker kèm Bearer token đã xác thực
  */
 async function forwardToWorker(
   path: string,
@@ -200,7 +162,7 @@ async function forwardToWorker(
 ): Promise<{ ok: boolean; status: number; data: any }> {
   try {
     const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 1800)
+    const timeoutId = setTimeout(() => controller.abort(), 8000)
 
     const url = `${CF_WORKER_HTTP_URL}${path}`
     const headers: Record<string, string> = {
@@ -229,49 +191,50 @@ export async function GET(
   req: NextRequest,
   context: { params: Promise<{ action: string }> },
 ) {
+  if (!isSupabaseConfigured) {
+    return NextResponse.json(
+      { success: false, error: "Hệ thống xác thực chưa được cấu hình." },
+      { status: 503 },
+    )
+  }
+
+  const authUser = await getAuthenticatedServerUser(req)
+  if (!authUser) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Yêu cầu đăng nhập tài khoản để truy cập tính năng cặp đôi.",
+      },
+      { status: 401 },
+    )
+  }
+
+  const authHeader = `Bearer ${authUser.accessToken}`
   const { action } = await context.params
   const endpoint = action
   const { searchParams } = new URL(req.url)
 
   // 1. GET /api/couple/status?userId=<id>
   if (endpoint === "status") {
-    const authUser = await getAuthenticatedUser(req)
-    if (isSupabaseConfigured && !authUser) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Yêu cầu đăng nhập tài khoản để xem trạng thái cặp đôi.",
-        },
-        { status: 401 },
-      )
-    }
-
     const requestedUserId = searchParams.get("userId")
-    // IDOR Protection: Người dùng chỉ được phép truy vấn dữ liệu của chính mình
-    if (authUser && requestedUserId && requestedUserId !== authUser.id) {
+    if (requestedUserId && requestedUserId !== authUser.id) {
       return NextResponse.json(
         {
           success: false,
-          error: "Từ chối truy cập: Bạn không được phép xem thông tin của tài khoản khác.",
+          error:
+            "Từ chối truy cập: Bạn không được phép xem thông tin của tài khoản khác.",
         },
         { status: 403 },
       )
     }
 
-    const userId = authUser ? authUser.id : requestedUserId
-    if (!userId) {
-      return NextResponse.json(
-        { success: false, error: "userId query parameter is required" },
-        { status: 400 },
-      )
-    }
+    const userId = authUser.id
 
-    // Forward to Cloudflare Worker
     const workerRes = await forwardToWorker(
       `/api/couple/status?userId=${encodeURIComponent(userId)}`,
       "GET",
       undefined,
-      req.headers.get("authorization"),
+      authHeader,
     )
 
     let couple: LocalCouple | null = null
@@ -283,29 +246,12 @@ export async function GET(
       incomingRequests = workerRes.data.incomingRequests || []
       outgoingRequests = workerRes.data.outgoingRequests || []
     } else {
-      // In-memory fallback
-      for (const c of memoryCouples.values()) {
-        if (
-          (c.user_1 === userId || c.user_2 === userId) &&
-          c.status === "active"
-        ) {
-          couple = c
-          break
-        }
-      }
-
-      for (const r of memoryRequests.values()) {
-        if (r.status === "pending") {
-          if (r.receiver_id === userId) incomingRequests.push(r)
-          if (r.sender_id === userId) outgoingRequests.push(r)
-        }
-      }
+      return workerFailure(workerRes)
     }
 
-    // Enrich profiles
     if (couple) {
       const partnerId = couple.user_1 === userId ? couple.user_2 : couple.user_1
-      const partnerProfile = await getProfile(partnerId)
+      const partnerProfile = await getProfile(partnerId, true)
       couple.partner = partnerProfile || {
         id: partnerId,
         display_name: "Người thương",
@@ -352,17 +298,6 @@ export async function GET(
 
   // 2. GET /api/couple/messages?coupleId=<id>&limit=100
   if (endpoint === "messages") {
-    const authUser = await getAuthenticatedUser(req)
-    if (isSupabaseConfigured && !authUser) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Yêu cầu đăng nhập tài khoản để xem tin nhắn.",
-        },
-        { status: 401 },
-      )
-    }
-
     const coupleId = searchParams.get("coupleId")
     if (!coupleId) {
       return NextResponse.json(
@@ -371,37 +306,34 @@ export async function GET(
       )
     }
 
-    // IDOR Protection: Kiểm tra quyền thành viên cặp đôi
-    if (authUser) {
-      const isMember = await isCoupleParticipant(
-        coupleId,
-        authUser.id,
-        req.headers.get("authorization"),
+    const isMember = await isCoupleParticipant(coupleId, authUser.id, authHeader)
+    if (!isMember) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Từ chối truy cập: Bạn không thuộc phòng chat cặp đôi này.",
+        },
+        { status: 403 },
       )
-      if (!isMember) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: "Từ chối truy cập: Bạn không thuộc phòng chat cặp đôi này.",
-          },
-          { status: 403 },
-        )
-      }
     }
 
+    const rawLimit = parseInt(searchParams.get("limit") || "100", 10)
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(200, Math.max(1, rawLimit))
+      : 100
+
     const workerRes = await forwardToWorker(
-      `/api/couple/messages?coupleId=${encodeURIComponent(coupleId)}&limit=${searchParams.get("limit") || "100"}`,
+      `/api/couple/messages?coupleId=${encodeURIComponent(coupleId)}&limit=${limit}`,
       "GET",
       undefined,
-      req.headers.get("authorization"),
+      authHeader,
     )
 
     if (workerRes.ok && workerRes.data?.success) {
       return NextResponse.json(workerRes.data)
     }
 
-    const localMsgs = memoryMessages.get(coupleId) || []
-    return NextResponse.json({ success: true, messages: localMsgs })
+    return workerFailure(workerRes)
   }
 
   return NextResponse.json(
@@ -414,11 +346,15 @@ export async function POST(
   req: NextRequest,
   context: { params: Promise<{ action: string }> },
 ) {
-  const { action } = await context.params
-  const endpoint = action
+  if (!isSupabaseConfigured) {
+    return NextResponse.json(
+      { success: false, error: "Hệ thống xác thực chưa được cấu hình." },
+      { status: 503 },
+    )
+  }
 
-  const authUser = await getAuthenticatedUser(req)
-  if (isSupabaseConfigured && !authUser) {
+  const authUser = await getAuthenticatedServerUser(req)
+  if (!authUser) {
     return NextResponse.json(
       {
         success: false,
@@ -427,6 +363,10 @@ export async function POST(
       { status: 401 },
     )
   }
+
+  const authHeader = `Bearer ${authUser.accessToken}`
+  const { action } = await context.params
+  const endpoint = action
 
   let body: any = {}
   try {
@@ -438,20 +378,32 @@ export async function POST(
     )
   }
 
+  // Reject identity spoofing attempts when caller supplies a mismatched ID
+  if (
+    (body.userId && body.userId !== authUser.id) ||
+    (body.senderId && body.senderId !== authUser.id)
+  ) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Từ chối truy cập: Danh tính không khớp với phiên đăng nhập.",
+      },
+      { status: 403 },
+    )
+  }
+
   // 1. POST /api/couple/request
   if (endpoint === "request") {
-    // IDOR Protection: senderId bắt buộc phải là người đang đăng nhập
-    const senderId = authUser ? authUser.id : body.senderId
-    const target = body.target
+    const senderId = authUser.id
+    const target = typeof body.target === "string" ? body.target.trim() : ""
 
-    if (!senderId || !target) {
+    if (!target) {
       return NextResponse.json(
         { success: false, error: "User ID/Email người nhận là bắt buộc." },
         { status: 400 },
       )
     }
 
-    // Resolve target to user profile (supports UUID or Email)
     const targetProfile = await getProfile(target)
     if (!targetProfile) {
       return NextResponse.json(
@@ -472,12 +424,11 @@ export async function POST(
       )
     }
 
-    // Forward to worker
     const workerRes = await forwardToWorker(
       "/api/couple/request",
       "POST",
       { senderId, receiverId },
-      req.headers.get("authorization"),
+      authHeader,
     )
 
     if (workerRes.ok && workerRes.data?.success) {
@@ -486,34 +437,18 @@ export async function POST(
         receiver_profile: targetProfile,
       })
     }
-
-    // In-memory fallback
-    const requestId = `req-${Date.now()}`
-    const newRequest: LocalRequest = {
-      id: requestId,
-      sender_id: senderId,
-      receiver_id: receiverId,
-      status: "pending",
-      created_at: Date.now(),
-      updated_at: Date.now(),
-      receiver_profile: targetProfile,
-    }
-    memoryRequests.set(requestId, newRequest)
-
-    return NextResponse.json({
-      success: true,
-      request: newRequest,
-    })
+    return workerFailure(workerRes)
   }
 
   // 2. POST /api/couple/accept
   if (endpoint === "accept") {
-    const { requestId } = body
-    const userId = authUser ? authUser.id : body.userId
+    const requestId =
+      typeof body.requestId === "string" ? body.requestId.trim() : ""
+    const userId = authUser.id
 
-    if (!requestId || !userId) {
+    if (!requestId) {
       return NextResponse.json(
-        { success: false, error: "requestId và userId là bắt buộc." },
+        { success: false, error: "requestId là bắt buộc." },
         { status: 400 },
       )
     }
@@ -522,56 +457,22 @@ export async function POST(
       "/api/couple/accept",
       "POST",
       { requestId, userId },
-      req.headers.get("authorization"),
+      authHeader,
     )
 
     if (workerRes.ok && workerRes.data?.success) {
       return NextResponse.json(workerRes.data)
     }
-
-    // In-memory fallback
-    const reqItem = memoryRequests.get(requestId)
-    if (!reqItem || reqItem.receiver_id !== userId) {
-      return NextResponse.json(
-        { success: false, error: "Lời mời không hợp lệ hoặc đã được xử lý." },
-        { status: 400 },
-      )
-    }
-
-    reqItem.status = "accepted"
-    reqItem.updated_at = Date.now()
-
-    const coupleId = `cpl-${Date.now()}`
-    const newCouple: LocalCouple = {
-      id: coupleId,
-      user_1: reqItem.sender_id,
-      user_2: reqItem.receiver_id,
-      anniversary_date: new Date().toISOString().split("T")[0],
-      status: "active",
-      created_at: Date.now(),
-      updated_at: Date.now(),
-    }
-    memoryCouples.set(coupleId, newCouple)
-
-    const partnerProfile = await getProfile(reqItem.sender_id)
-    newCouple.partner = partnerProfile || {
-      id: reqItem.sender_id,
-      display_name: "Người thương",
-      avatar_url: "/img/profile-avatar.png",
-    }
-
-    return NextResponse.json({
-      success: true,
-      couple: newCouple,
-    })
+    return workerFailure(workerRes)
   }
 
   // 3. POST /api/couple/reject
   if (endpoint === "reject") {
-    const { requestId } = body
-    const userId = authUser ? authUser.id : body.userId
+    const requestId =
+      typeof body.requestId === "string" ? body.requestId.trim() : ""
+    const userId = authUser.id
 
-    if (!requestId || !userId) {
+    if (!requestId) {
       return NextResponse.json(
         { success: false, error: "requestId là bắt buộc." },
         { status: 400 },
@@ -582,27 +483,22 @@ export async function POST(
       "/api/couple/reject",
       "POST",
       { requestId, userId },
-      req.headers.get("authorization"),
+      authHeader,
     )
 
     if (workerRes.ok && workerRes.data?.success) {
       return NextResponse.json(workerRes.data)
     }
-
-    const reqItem = memoryRequests.get(requestId)
-    if (reqItem) {
-      reqItem.status = "rejected"
-      reqItem.updated_at = Date.now()
-    }
-    return NextResponse.json({ success: true })
+    return workerFailure(workerRes)
   }
 
   // 4. POST /api/couple/cancel
   if (endpoint === "cancel") {
-    const { requestId } = body
-    const userId = authUser ? authUser.id : body.userId
+    const requestId =
+      typeof body.requestId === "string" ? body.requestId.trim() : ""
+    const userId = authUser.id
 
-    if (!requestId || !userId) {
+    if (!requestId) {
       return NextResponse.json(
         { success: false, error: "requestId là bắt buộc." },
         { status: 400 },
@@ -613,174 +509,135 @@ export async function POST(
       "/api/couple/cancel",
       "POST",
       { requestId, userId },
-      req.headers.get("authorization"),
+      authHeader,
     )
 
     if (workerRes.ok && workerRes.data?.success) {
       return NextResponse.json(workerRes.data)
     }
-
-    const reqItem = memoryRequests.get(requestId)
-    if (reqItem) {
-      reqItem.status = "canceled"
-      reqItem.updated_at = Date.now()
-    }
-    return NextResponse.json({ success: true })
+    return workerFailure(workerRes)
   }
 
   // 5. POST /api/couple/unpair
   if (endpoint === "unpair") {
-    const { coupleId } = body
-    const userId = authUser ? authUser.id : body.userId
+    const coupleId =
+      typeof body.coupleId === "string" ? body.coupleId.trim() : ""
+    const userId = authUser.id
 
-    if (!coupleId || !userId) {
+    if (!coupleId) {
       return NextResponse.json(
         { success: false, error: "coupleId là bắt buộc." },
         { status: 400 },
       )
     }
 
-    // IDOR Protection: Chỉ thành viên của cặp đôi mới có quyền hủy kết đôi
-    if (authUser) {
-      const isMember = await isCoupleParticipant(
-        coupleId,
-        authUser.id,
-        req.headers.get("authorization"),
+    const isMember = await isCoupleParticipant(coupleId, userId, authHeader)
+    if (!isMember) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Từ chối truy cập: Bạn không thuộc mối quan hệ cặp đôi này.",
+        },
+        { status: 403 },
       )
-      if (!isMember) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: "Từ chối truy cập: Bạn không thuộc mối quan hệ cặp đôi này.",
-          },
-          { status: 403 },
-        )
-      }
     }
 
     const workerRes = await forwardToWorker(
       "/api/couple/unpair",
       "POST",
       { coupleId, userId },
-      req.headers.get("authorization"),
+      authHeader,
     )
 
     if (workerRes.ok && workerRes.data?.success) {
       return NextResponse.json(workerRes.data)
     }
-
-    const c = memoryCouples.get(coupleId)
-    if (c) {
-      c.status = "separated"
-      c.updated_at = Date.now()
-    }
-    return NextResponse.json({ success: true })
+    return workerFailure(workerRes)
   }
 
   // 6. POST /api/couple/anniversary
   if (endpoint === "anniversary") {
-    const { coupleId, date } = body
-    const userId = authUser ? authUser.id : body.userId
+    const coupleId =
+      typeof body.coupleId === "string" ? body.coupleId.trim() : ""
+    const date = typeof body.date === "string" ? body.date.trim() : ""
+    const userId = authUser.id
 
-    if (!coupleId || !userId || !date) {
+    if (!coupleId || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       return NextResponse.json(
-        { success: false, error: "coupleId và ngày kỷ niệm là bắt buộc." },
+        {
+          success: false,
+          error: "coupleId và ngày kỷ niệm hợp lệ (YYYY-MM-DD) là bắt buộc.",
+        },
         { status: 400 },
       )
     }
 
-    if (authUser) {
-      const isMember = await isCoupleParticipant(
-        coupleId,
-        authUser.id,
-        req.headers.get("authorization"),
+    const isMember = await isCoupleParticipant(coupleId, userId, authHeader)
+    if (!isMember) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Từ chối truy cập: Bạn không thuộc cặp đôi này.",
+        },
+        { status: 403 },
       )
-      if (!isMember) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: "Từ chối truy cập: Bạn không thuộc cặp đôi này.",
-          },
-          { status: 403 },
-        )
-      }
     }
 
     const workerRes = await forwardToWorker(
       "/api/couple/anniversary",
       "POST",
       { coupleId, userId, date },
-      req.headers.get("authorization"),
+      authHeader,
     )
 
     if (workerRes.ok && workerRes.data?.success) {
       return NextResponse.json(workerRes.data)
     }
-
-    const c = memoryCouples.get(coupleId)
-    if (c && date) {
-      c.anniversary_date = date
-      c.updated_at = Date.now()
-    }
-    return NextResponse.json({ success: true })
+    return workerFailure(workerRes)
   }
 
   // 7. POST /api/couple/message
   if (endpoint === "message") {
-    const { coupleId, text, type } = body
-    const senderId = authUser ? authUser.id : body.senderId
+    const coupleId =
+      typeof body.coupleId === "string" ? body.coupleId.trim() : ""
+    const text = typeof body.text === "string" ? body.text.trim() : ""
+    const type = body.type === "heart" || body.type === "image" ? body.type : "text"
+    const senderId = authUser.id
 
-    if (!coupleId || !senderId) {
+    if (!coupleId || (type === "text" && !text) || text.length > 2000) {
       return NextResponse.json(
-        { success: false, error: "coupleId và nội dung tin nhắn là bắt buộc." },
+        {
+          success: false,
+          error:
+            "coupleId và nội dung tin nhắn hợp lệ (tối đa 2000 ký tự) là bắt buộc.",
+        },
         { status: 400 },
       )
     }
 
-    // IDOR & Spoofing Protection: Chỉ thành viên cặp đôi mới được gửi tin nhắn vào phòng chat
-    if (authUser) {
-      const isMember = await isCoupleParticipant(
-        coupleId,
-        authUser.id,
-        req.headers.get("authorization"),
+    const isMember = await isCoupleParticipant(coupleId, senderId, authHeader)
+    if (!isMember) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "Từ chối truy cập: Bạn không có quyền gửi tin nhắn vào phòng chat này.",
+        },
+        { status: 403 },
       )
-      if (!isMember) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: "Từ chối truy cập: Bạn không có quyền gửi tin nhắn vào phòng chat này.",
-          },
-          { status: 403 },
-        )
-      }
     }
 
     const workerRes = await forwardToWorker(
       "/api/couple/message",
       "POST",
-      { coupleId, senderId, text, type },
-      req.headers.get("authorization"),
+      { coupleId, senderId, text, type, clientId: body.clientId },
+      authHeader,
     )
 
     if (workerRes.ok && workerRes.data?.success) {
       return NextResponse.json(workerRes.data)
     }
-
-    const msg: LocalMessage = {
-      id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      couple_id: coupleId,
-      sender_id: senderId,
-      text: (text || "").trim(),
-      type: type || "text",
-      status: "sent",
-      created_at: Date.now(),
-    }
-
-    const list = memoryMessages.get(coupleId) || []
-    list.push(msg)
-    memoryMessages.set(coupleId, list)
-
-    return NextResponse.json({ success: true, message: msg })
+    return workerFailure(workerRes)
   }
 
   return NextResponse.json(

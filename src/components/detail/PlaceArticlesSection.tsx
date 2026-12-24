@@ -155,19 +155,6 @@ export default function PlaceArticlesSection({
         </div>
 
         <div className="flex items-center gap-2.5 self-start sm:self-auto flex-wrap">
-          {/* Average rating badge */}
-          <div className="flex items-center gap-1.5 font-black text-[#1E293B] text-xs sm:text-sm bg-amber-50 border border-[#1E293B] px-3 py-1.5 rounded-full shadow-[1.5px_1.5px_0px_#1E293B]">
-            <span className="text-amber-500">★</span>
-            <span>
-              {typeof place.rating === "number"
-                ? place.rating.toFixed(1)
-                : "0.0"}
-            </span>
-            <span className="text-[11px] font-semibold text-slate-500">
-              / 5.0
-            </span>
-          </div>
-
           {/* Primary Action Button */}
           <button
             type="button"
@@ -250,12 +237,19 @@ export default function PlaceArticlesSection({
                     {getCategoryLabel(article)}
                   </span>
 
-                  {/* Read time pill */}
-                  {article.readTime && (
-                    <span className="absolute bottom-2 right-2 z-10 rounded-full border border-[#1E293B]/40 bg-[#1E293B]/80 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-xs">
-                      ⏱ {article.readTime}
-                    </span>
-                  )}
+                  {/* Read time & photo count pills */}
+                  <div className="absolute bottom-2 right-2 z-10 flex items-center gap-1.5">
+                    {article.gallery && article.gallery.length > 1 && (
+                      <span className="rounded-full border border-[#1E293B]/40 bg-[#1E293B]/80 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-xs">
+                        🖼️ {article.gallery.length}
+                      </span>
+                    )}
+                    {article.readTime && (
+                      <span className="rounded-full border border-[#1E293B]/40 bg-[#1E293B]/80 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-xs">
+                        ⏱ {article.readTime}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {/* Right/Body Content */}

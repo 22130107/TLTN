@@ -5,7 +5,26 @@ export type Json = string | number | boolean | null | {
 export interface Database {
   public: {
     Tables: {
+      feedback: {
+        Relationships: []
+        Row: FeedbackRow
+        Insert: Pick<FeedbackRow, "user_id" | "subject" | "message" | "schedule_id">
+        Update: Partial<Pick<FeedbackRow, "reply" | "status" | "updated_at">>
+      }
+      review_replies: {
+        Relationships: [{
+          foreignKeyName: "review_replies_review_id_fkey"
+          columns: ["review_id"]
+          isOneToOne: true
+          referencedRelation: "reviews"
+          referencedColumns: ["id"]
+        }]
+        Row: ReviewReply
+        Insert: ReviewReply
+        Update: Partial<ReviewReply>
+      }
       profiles: {
+        Relationships: []
         Row: {
           id: string
 
@@ -98,6 +117,7 @@ export interface Database {
       }
 
       categories: {
+        Relationships: []
         Row: {
           id: string
 
@@ -142,6 +162,7 @@ export interface Database {
       }
 
       places: {
+        Relationships: []
         Row: {
           id: string
 
@@ -294,6 +315,7 @@ export interface Database {
       }
 
       articles: {
+        Relationships: []
         Row: {
           id: string
 
@@ -310,6 +332,8 @@ export interface Database {
           quote_author: string | null
 
           cover_image: string
+
+          gallery?: string[] | null
 
           category: "review" | "culture" | "guide" | "couple"
 
@@ -363,6 +387,8 @@ export interface Database {
 
           cover_image: string
 
+          gallery?: string[] | null
+
           category: "review" | "culture" | "guide" | "couple"
 
           category_label: string
@@ -415,6 +441,8 @@ export interface Database {
 
           cover_image?: string
 
+          gallery?: string[] | null
+
           category?: "review" | "culture" | "guide" | "couple"
 
           category_label?: string
@@ -452,6 +480,13 @@ export interface Database {
       }
 
       reviews: {
+        Relationships: [{
+          foreignKeyName: "reviews_place_id_fkey"
+          columns: ["place_id"]
+          isOneToOne: false
+          referencedRelation: "places"
+          referencedColumns: ["id"]
+        }]
         Row: {
           id: string
 
@@ -644,6 +679,7 @@ export interface Database {
       }
 
       favorites: {
+        Relationships: []
         Row: {
           id: string
 
@@ -675,6 +711,7 @@ export interface Database {
         }
       }
       couples: {
+        Relationships: []
         Row: {
           id: string
           user_1: string
@@ -710,6 +747,7 @@ export interface Database {
         }
       }
       couple_requests: {
+        Relationships: []
         Row: {
           id: string
           sender_id: string
@@ -772,3 +810,17 @@ export type CoupleRequestRow = Database["public"]["Tables"]["couple_requests"]["
 export type ItineraryRow = Database["public"]["Tables"]["itineraries"]["Row"]
 export type ItineraryInsert = Database["public"]["Tables"]["itineraries"]["Insert"]
 export type ItineraryUpdate = Database["public"]["Tables"]["itineraries"]["Update"]
+
+export type FeedbackRow = {
+  id: string
+  user_id: string
+  subject: string
+  message: string
+  schedule_id: string | null
+  status: "open" | "processing" | "resolved"
+  reply: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type ReviewReply = { review_id: string; reply: string; updated_at: string }

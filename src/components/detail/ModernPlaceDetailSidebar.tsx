@@ -220,12 +220,12 @@ export default function ModernPlaceDetailSidebar({
                 <span className="text-xs font-bold text-slate-500 block">
                   Số điện thoại Hotline
                 </span>
-                <a
+                {place.phone ? <a
                   href={`tel:${place.phone}`}
                   className="text-sm font-black text-[#FF5376] hover:underline"
                 >
                   {place.phone}
-                </a>
+                </a> : <span className="text-sm">Chưa cập nhật</span>}
               </div>
             </div>
           </div>

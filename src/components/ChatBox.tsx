@@ -1,20 +1,22 @@
 "use client"
 
 import { useState, useEffect, useRef } from "react"
+import { useSearchParams } from "next/navigation"
 import { useAuth } from "@/contexts/AuthContext"
+import { useCoupleChat } from "@/hooks/useCoupleChat"
 import { useCouple } from "@/hooks/useCouple"
 import CoupleChatTab from "@/components/chat/CoupleChatTab"
 import BotChatTab from "@/components/chat/BotChatTab"
 
 export default function ChatBox() {
   const { user } = useAuth()
-  const { couple, incomingRequests } = useCouple()
+  const { couple } = useCouple()
 
   const [isOpen, setIsOpen] = useState(false)
   const [isMinimized, setIsMinimized] = useState(false)
   const [activeTab, setActiveTab] = useState<"couple" | "bot">("couple")
 
-  const chatRef = useRef<HTMLDivElement>(null)
+
 
   // Listen for global open-chatbox event (triggered from navbar, menu or links)
   useEffect(() => {
@@ -27,25 +29,55 @@ export default function ChatBox() {
       }
     }
 
+    const minimize = () => setIsMinimized(true)
     window.addEventListener("open-chatbox", handleOpen)
-    return () => window.removeEventListener("open-chatbox", handleOpen)
-  }, [])
-
-  // Check URL query param e.g. ?openChat=couple
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      const urlParams = new URLSearchParams(window.location.search)
-      const openParam = urlParams.get("openChat")
-      if (openParam === "couple" || openParam === "bot") {
-        setIsOpen(true)
-        setIsMinimized(false)
-        setActiveTab(openParam)
-      }
+    window.addEventListener("minimize-chatbox", minimize)
+    return () => {
+      window.removeEventListener("open-chatbox", handleOpen)
+      window.removeEventListener("minimize-chatbox", minimize)
     }
   }, [])
 
+  const params = useSearchParams()
+  useEffect(() => {
+    const tab = params.get("openChat")
+    if (tab === "couple" || tab === "bot") {
+      setIsOpen(true)
+      setIsMinimized(false)
+      setActiveTab(tab)
+      const url = new URL(location.href)
+      url.searchParams.delete("openChat")
+      window.history.replaceState(null, "", url)
+    }
+  }, [params])
+
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setIsMinimized(true)
+    }
+    window.addEventListener("keydown", close)
+    return () => window.removeEventListener("keydown", close)
+  }, [])
+
+  return <ChatSession key={`${user?.id}:${couple?.id}`}
+    isOpen={isOpen} isMinimized={isMinimized} activeTab={activeTab}
+    setIsOpen={setIsOpen} setIsMinimized={setIsMinimized} setActiveTab={setActiveTab} />
+}
+
+function ChatSession({ isOpen, isMinimized, activeTab, setIsOpen, setIsMinimized, setActiveTab }: {
+  isOpen: boolean
+  isMinimized: boolean
+  activeTab: "couple" | "bot"
+  setIsOpen: (open: boolean) => void
+  setIsMinimized: (minimized: boolean) => void
+  setActiveTab: (tab: "couple" | "bot") => void
+}) {
+  const { couple, incomingRequests, user } = useCouple()
+  const chat = useCoupleChat(couple?.id, user?.id, isOpen && !isMinimized && activeTab === "couple")
+  const chatRef = useRef<HTMLDivElement>(null)
   const partnerName = couple?.partner?.display_name || "Người thương"
-  const hasPendingRequests = incomingRequests.length > 0
+  const badge = couple ? chat.unread : incomingRequests.length
+  const hasPendingRequests = badge > 0
 
   return (
     <div
@@ -53,8 +85,8 @@ export default function ChatBox() {
       className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 md:bottom-8 md:right-10 z-50 flex flex-col items-end select-none font-['Inter',system-ui,-apple-system,sans-serif]"
     >
       {/* 1. Open Chat Window */}
-      {isOpen && !isMinimized && (
-        <div className="flex flex-col w-[calc(100vw-32px)] sm:w-[385px] max-w-[395px] h-[540px] max-h-[82vh] sm:max-h-[86vh] rounded-[24px] bg-[#1c1c1c] border border-white/10 shadow-[0_20px_50px_rgba(0,0,0,0.65)] overflow-hidden animate-menu-card">
+      <div hidden={!isOpen || isMinimized}>
+        <div className="flex flex-col w-[calc(100vw-32px)] sm:w-[385px] max-w-[395px] h-[540px] max-h-[calc(100dvh-48px)] rounded-[24px] bg-[#1c1c1c] border border-white/10 shadow-[0_20px_50px_rgba(0,0,0,0.65)] overflow-hidden animate-menu-card">
           {/* Master Chat Header with Dual-Tab Switcher */}
           <div className="relative flex items-center justify-between px-3 py-2.5 bg-[#1e1e1e] border-b border-white/10 text-white">
             {/* Tab Switcher Pills */}
@@ -135,9 +167,14 @@ export default function ChatBox() {
           </div>
 
           {/* Active Tab View */}
-          {activeTab === "couple" ? <CoupleChatTab /> : <BotChatTab />}
+          <div className={activeTab === "couple" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+            <CoupleChatTab chat={chat} visible={isOpen && !isMinimized && activeTab === "couple"} />
+          </div>
+          <div className={activeTab === "bot" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+            <BotChatTab />
+          </div>
         </div>
-      )}
+      </div>
 
       {/* 2. Floating Trigger Button */}
       {(!isOpen || isMinimized) && (
@@ -146,10 +183,11 @@ export default function ChatBox() {
             type="button"
             onClick={() => {
               setIsOpen(true)
+              if (hasPendingRequests) setActiveTab("couple")
               setIsMinimized(false)
             }}
             title="Mở đoạn chat hỗ trợ & cặp đôi"
-            aria-label="Mở khung trò chuyện"
+            aria-label={badge ? `Mở chat, ${badge} thông báo mới` : "Mở khung trò chuyện"}
             className="group relative flex size-[54px] cursor-pointer items-center justify-center rounded-full bg-[#1e1e1e] text-white shadow-xl border border-white/10 transition-all duration-300 hover:scale-105 hover:bg-[#2c2c2c] hover:shadow-2xl active:scale-95"
           >
             {/* Heart icon if paired, else chat bubbles */}
@@ -172,12 +210,12 @@ export default function ChatBox() {
             )}
 
             {/* Online Green Indicator Dot */}
-            <span className="absolute bottom-1 right-1 size-2.5 rounded-full bg-[#10b981] ring-2 ring-[#1e1e1e]" />
+            {chat.partnerOnline && <span className="absolute bottom-1 right-1 size-2.5 rounded-full bg-[#10b981] ring-2 ring-[#1e1e1e]" />}
 
             {/* Notification Badge if incoming request */}
             {hasPendingRequests && (
-              <span className="absolute -top-1 -right-1 size-4 rounded-full bg-[#ff4b72] text-[10px] font-bold text-white flex items-center justify-center shadow-xs animate-bounce">
-                {incomingRequests.length}
+              <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-[#ff4b72] text-[10px] font-bold text-white flex items-center justify-center shadow-xs animate-bounce">
+                {badge > 99 ? "99+" : badge}
               </span>
             )}
           </button>

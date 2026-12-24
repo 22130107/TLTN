@@ -11,11 +11,6 @@ export interface CreateItineraryInput {
   isDefault?: boolean
 }
 
-interface ScheduleSummary {
-  id: string
-  itinerary_id: string | null
-}
-
 function mapRowToItinerary(row: ItineraryRow, itemsCount = 0): Itinerary {
   return {
     id: row.id,
@@ -31,115 +26,17 @@ function mapRowToItinerary(row: ItineraryRow, itemsCount = 0): Itinerary {
   }
 }
 
-/**
- * Lấy danh sách lịch trình của người dùng từ Supabase.
- * Tự động tạo một lịch trình mặc định "Lịch trình ẩm thực chính" nếu:
- * 1. Người dùng chưa có bất kỳ lịch trình nào, HOẶC
- * 2. Có các bản ghi lịch trình cũ chưa có itinerary_id (itinerary_id IS NULL) và gán chúng vào lịch trình mặc định.
- */
+// Đọc danh sách không được tự động chuyển các lịch hẹn lẻ vào tour đầu tiên.
 export async function getUserItineraries(userId: string): Promise<Itinerary[]> {
-  if (!userId || !isSupabaseConfigured) {
-    return []
-  }
-
-  try {
-    // 1. Lấy danh sách lịch trình đã lưu
-    const { data: itinsData, error: itinError } = await supabase
-      .from("itineraries")
-      .select("*")
-      .eq("user_id", userId)
-      .order("is_default", { ascending: false })
-      .order("created_at", { ascending: true })
-
-    if (itinError) {
-      console.error("[itineraryClientService] getUserItineraries error:", itinError)
-      return []
-    }
-
-    let itineraries: ItineraryRow[] = (itinsData as ItineraryRow[]) || []
-
-    // 2. Lấy danh sách các chặng lịch hẹn của user để tính itemsCount và gom nhóm các bản ghi chưa gán
-    const { data: schedulesData, error: schedError } = await supabase
-      .from("schedules")
-      .select("id, itinerary_id")
-      .eq("user_id", userId)
-
-    if (schedError) {
-      console.warn("[itineraryClientService] getUserItineraries schedules error:", schedError)
-    }
-
-    const schedules = (schedulesData as unknown as ScheduleSummary[]) || []
-    const orphanedSchedules = schedules.filter((s) => !s.itinerary_id)
-
-    // 3. Nếu người dùng chưa có bất kỳ lịch trình nào -> Tự động khởi tạo lịch trình mặc định
-    if (itineraries.length === 0) {
-      const { data: newDefault, error: createError } = await supabase
-        .from("itineraries")
-        .insert({
-          user_id: userId,
-          title: "Lịch trình ẩm thực chính",
-          is_default: true,
-        } as never)
-        .select("*")
-        .single()
-
-      if (createError || !newDefault) {
-        console.error(
-          "[itineraryClientService] Failed to auto-provision default itinerary:",
-          createError,
-        )
-        return []
-      }
-
-      const defaultRow = newDefault as ItineraryRow
-      itineraries = [defaultRow]
-
-      // Gán các chặng lẻ (nếu có) vào lịch trình mặc định vừa tạo
-      if (orphanedSchedules.length > 0) {
-        await supabase
-          .from("schedules")
-          .update({ itinerary_id: defaultRow.id } as never)
-          .eq("user_id", userId)
-          .is("itinerary_id", null)
-      }
-
-      return [mapRowToItinerary(defaultRow, schedules.length)]
-    }
-
-    // 4. Nếu người dùng đã có lịch trình nhưng còn các chặng cũ mồ côi (itinerary_id IS NULL)
-    const defaultItin = itineraries.find((i) => i.is_default) || itineraries[0]
-    if (orphanedSchedules.length > 0 && defaultItin) {
-      await supabase
-        .from("schedules")
-        .update({ itinerary_id: defaultItin.id } as never)
-        .eq("user_id", userId)
-        .is("itinerary_id", null)
-    }
-
-    // 5. Đếm số lượng điểm đến (itemsCount) cho từng lịch trình
-    const countsMap = new Map<string, number>()
-    for (const s of schedules) {
-      const targetId = s.itinerary_id || defaultItin?.id
-      if (targetId) {
-        countsMap.set(targetId, (countsMap.get(targetId) || 0) + 1)
-      }
-    }
-
-    // Sắp xếp ưu tiên: lịch trình mặc định đứng đầu, sau đó theo thời gian tạo
-    itineraries.sort((a, b) => {
-      if (a.is_default !== b.is_default) {
-        return a.is_default ? -1 : 1
-      }
-      return new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-    })
-
-    return itineraries.map((row) =>
-      mapRowToItinerary(row, countsMap.get(row.id) || 0),
-    )
-  } catch (err) {
-    console.error("[itineraryClientService] Unexpected error in getUserItineraries:", err)
-    return []
-  }
+  if (!userId || !isSupabaseConfigured) return []
+  const { data, error } = await supabase
+    .from("itineraries")
+    .select("*")
+    .eq("user_id", userId)
+    .order("is_default", { ascending: false })
+    .order("created_at", { ascending: false })
+  if (error) throw new Error("Không tải được danh sách lịch trình.")
+  return (data || []).map(row => mapRowToItinerary(row))
 }
 
 /**
@@ -182,7 +79,13 @@ export async function createItinerary(
       .single()
 
     if (error) {
-      console.error("[itineraryClientService] createItinerary error:", error)
+      if (error.code === "PGRST205" || error.message?.includes("itineraries")) {
+        return {
+          success: false,
+          error: "Bảng itineraries chưa được tạo trong database. Vui lòng chạy file migration SQL.",
+        }
+      }
+      console.warn("[itineraryClientService] createItinerary warning:", error.message || error)
       return { success: false, error: error.message }
     }
 
@@ -282,10 +185,8 @@ export async function deleteItinerary(
   }
 
   try {
-    // Xóa các chặng thuộc lịch trình này trước để đảm bảo sạch sẽ
-    await supabase.from("schedules").delete().eq("itinerary_id", id)
-
-    const { error } = await supabase.from("itineraries").delete().eq("id", id)
+    // Khóa ngoại ON DELETE CASCADE xóa các điểm cùng giao dịch với lịch trình.
+    const { error } = await supabase.from("itineraries").delete().eq("id", id).select("id").single()
 
     if (error) {
       console.error("[itineraryClientService] deleteItinerary error:", error)

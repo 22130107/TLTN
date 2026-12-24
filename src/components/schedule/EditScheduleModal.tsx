@@ -8,6 +8,7 @@ import {
 
 export interface ScheduleEditTarget {
   id: string
+  itineraryId?: string
   placeId: string
   placeName?: string
   scheduledDate: string
@@ -22,6 +23,7 @@ export interface EditScheduleModalProps {
   onClose: () => void
   onSuccess: (updatedSchedule: ScheduleEditTarget) => void
   schedule: ScheduleEditTarget | null
+  itineraries?: Array<{ id: string; title: string }>
   places: Array<{ id: string; name: string }>
 }
 
@@ -38,10 +40,12 @@ export default function EditScheduleModal({
   onClose,
   onSuccess,
   schedule,
+  itineraries,
   places,
 }: EditScheduleModalProps) {
   const { user, openAuthModal } = useAuth()
 
+  const [itineraryId, setItineraryId] = useState("")
   const [placeId, setPlaceId] = useState("")
   const [scheduledDate, setScheduledDate] = useState("")
   const [timeSlot, setTimeSlot] = useState("18:30 - 20:00")
@@ -53,6 +57,7 @@ export default function EditScheduleModal({
 
   useEffect(() => {
     if (schedule) {
+      setItineraryId(schedule.itineraryId || "")
       setPlaceId(schedule.placeId || "")
       setScheduledDate(schedule.scheduledDate || "")
       setTimeSlot(schedule.timeSlot || "18:30 - 20:00")
@@ -82,6 +87,7 @@ export default function EditScheduleModal({
     try {
       setIsSubmitting(true)
       const res = await updateScheduleInDb(schedule.id, {
+        itineraryId: itineraryId !== (schedule.itineraryId || "") ? itineraryId || null : undefined,
         placeId,
         scheduledDate,
         timeSlot,
@@ -97,6 +103,7 @@ export default function EditScheduleModal({
       const updatedPlace = places.find((p) => p.id === placeId)
       onSuccess({
         id: schedule.id,
+        itineraryId: itineraryId || undefined,
         placeId,
         placeName: updatedPlace?.name || schedule.placeName,
         scheduledDate,
@@ -159,6 +166,16 @@ export default function EditScheduleModal({
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {!!itineraries?.length && (
+            <label className="block text-xs font-black text-slate-800">
+              Lịch trình
+              <select value={itineraryId} onChange={e => setItineraryId(e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-slate-800 bg-white px-3 py-2 text-sm">
+                <option value="">Lịch hẹn lẻ</option>
+                {itineraries.map(group => <option key={group.id} value={group.id}>{group.title}</option>)}
+              </select>
+            </label>
+          )}
           {}
           <div>
             <label className="block text-xs font-black text-[#1E293B] uppercase tracking-wider mb-1.5">

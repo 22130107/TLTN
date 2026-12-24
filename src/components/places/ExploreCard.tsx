@@ -118,8 +118,8 @@ export default function ExploreCard({
               {place.distanceText} · {place.district}
             </span>
           </div>
+          <p className="mt-2 text-xs font-extrabold text-emerald-800">{place.priceText}</p>
 
-          {}
           <div className="mt-2.5 flex flex-wrap gap-1.5">
             {place.tags.map((tag) => (
               <span

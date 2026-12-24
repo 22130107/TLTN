@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useRef, createContext, createElement, useContext, type ReactNode } from "react"
 
 import { useAuth } from "@/contexts/AuthContext"
 
@@ -16,7 +16,19 @@ import {
   updateAnniversaryDate,
 } from "@/services/coupleService"
 
+const CoupleContext = createContext<ReturnType<typeof useCoupleState> | null>(null)
+
+export function CoupleProvider({ children }: { children: ReactNode }) {
+  return createElement(CoupleContext.Provider, { value: useCoupleState() }, children)
+}
+
 export function useCouple() {
+  const state = useContext(CoupleContext)
+  if (!state) throw new Error("Missing CoupleProvider")
+  return state
+}
+
+function useCoupleState() {
   const { user } = useAuth()
 
   const [couple, setCouple] = useState<Couple | null>(null)
@@ -29,7 +41,10 @@ export function useCouple() {
 
   const [error, setError] = useState<string | null>(null)
 
+  const request = useRef(0)
+  const [owner, setOwner] = useState<string>()
   const refresh = useCallback(async () => {
+    const version = ++request.current
     if (!user?.id) {
       setCouple(null)
 
@@ -43,31 +58,49 @@ export function useCouple() {
     }
 
     try {
-      setIsLoading(true)
-
-      setError(null)
 
       const status = await getCoupleFullStatus(user.id)
 
+      if (version !== request.current) return
+      setOwner(user.id)
+      setError(null)
       setCouple(status.couple)
 
       setIncomingRequests(status.incomingRequests)
 
       setOutgoingRequests(status.outgoingRequests)
     } catch (err: unknown) {
-      console.error("Lỗi khi tải dữ liệu couple:", err)
+      if (version !== request.current) return
 
       setError(
         err instanceof Error ? err.message : "Không thể tải dữ liệu cặp đôi",
       )
     } finally {
-      setIsLoading(false)
+      if (version === request.current) setIsLoading(false)
     }
   }, [user?.id])
 
   useEffect(() => {
-    refresh()
-  }, [refresh])
+    setIsLoading(!!user?.id)
+    setError(null)
+    setOwner(undefined)
+    setCouple(null)
+    setIncomingRequests([])
+    setOutgoingRequests([])
+    void refresh()
+    const sync = () => {
+      if (!document.hidden && user?.id) void refresh()
+    }
+    const timer = window.setInterval(sync, 30000)
+    window.addEventListener("focus", sync)
+    window.addEventListener("online", sync)
+    return () => {
+      request.current++
+      window.clearInterval(timer)
+      window.removeEventListener("focus", sync)
+      window.removeEventListener("online", sync)
+    }
+  }, [refresh, user?.id])
 
   const sendRequest = async (targetUserId: string) => {
     if (!user?.id) throw new Error("Vui lòng đăng nhập trước khi ghép đôi")
@@ -106,6 +139,7 @@ export function useCouple() {
       throw new Error(res.error || "Từ chối lời mời thất bại")
     }
 
+    setCouple(null)
     await refresh()
   }
 
@@ -148,15 +182,14 @@ export function useCouple() {
   return {
     user,
 
-    couple,
+    couple: owner && owner === user?.id ? couple : null,
 
     isLoading,
 
     error,
 
-    incomingRequests,
-
-    outgoingRequests,
+    incomingRequests: owner && owner === user?.id ? incomingRequests : [],
+    outgoingRequests: owner && owner === user?.id ? outgoingRequests : [],
 
     refresh,
 

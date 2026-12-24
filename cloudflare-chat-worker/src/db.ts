@@ -54,6 +54,7 @@ export async function getCoupleStatus(
       }
     } catch (err) {
       console.error("[D1] Error fetching couple status:", err)
+      throw err
     }
   }
 
@@ -142,6 +143,7 @@ export async function createCoupleRequest(
       }
     } catch (err) {
       console.error("[D1] Error checking existing request/couple:", err)
+      throw err
     }
   } else {
     // Check in-memory
@@ -179,7 +181,7 @@ export async function createCoupleRequest(
   }
 
   // Update in-memory cache
-  requestsCache.set(requestId, newRequest)
+  if (!db) requestsCache.set(requestId, newRequest)
 
   // Insert into D1 if available
   if (db) {
@@ -199,6 +201,7 @@ export async function createCoupleRequest(
         .run()
     } catch (err) {
       console.error("[D1] Error inserting couple_request:", err)
+      throw err
     }
   }
 
@@ -213,7 +216,7 @@ export async function acceptCoupleRequest(
   requestId: string,
   userId: string
 ): Promise<{ success: boolean; couple?: Couple; error?: string }> {
-  let targetRequest: CoupleRequest | undefined = requestsCache.get(requestId)
+  let targetRequest: CoupleRequest | undefined = db ? undefined : requestsCache.get(requestId)
 
   if (db) {
     try {
@@ -226,6 +229,7 @@ export async function acceptCoupleRequest(
       }
     } catch (err) {
       console.error("[D1] Error fetching request to accept:", err)
+      throw err
     }
   }
 
@@ -258,6 +262,7 @@ export async function acceptCoupleRequest(
       }
     } catch (err) {
       console.error("[D1] Error checking existing couple:", err)
+      throw err
     }
   } else {
     for (const c of couplesCache.values()) {
@@ -289,63 +294,35 @@ export async function acceptCoupleRequest(
     updated_at: now,
   }
 
-  // Update in-memory state
-  targetRequest.status = "accepted"
-  targetRequest.updated_at = now
-  requestsCache.set(targetRequest.id, targetRequest)
-  couplesCache.set(coupleId, newCouple)
-
-  // Cancel any other pending requests for both users
-  for (const r of requestsCache.values()) {
-    if (r.id !== requestId && r.status === "pending") {
-      if (
-        r.sender_id === senderId ||
-        r.receiver_id === senderId ||
-        r.sender_id === receiverId ||
-        r.receiver_id === receiverId
-      ) {
+  if (db) {
+    // Một giao dịch cho cả ba thay đổi. Chỉ ghi khi lời mời vẫn còn hiệu lực.
+    const [insert] = await db.batch([
+      db.prepare(`INSERT INTO couples (id, user_1, user_2, anniversary_date, status, created_at, updated_at)
+        SELECT ?, sender_id, receiver_id, ?, 'active', ?, ? FROM couple_requests
+        WHERE id = ? AND status = 'pending' AND receiver_id = ?
+        AND NOT EXISTS (SELECT 1 FROM couples WHERE status = 'active'
+          AND (user_1 IN (?, ?) OR user_2 IN (?, ?)))`)
+        .bind(coupleId, today, now, now, requestId, receiverId, senderId, receiverId, senderId, receiverId),
+      db.prepare(`UPDATE couple_requests SET status = 'accepted', updated_at = ?
+        WHERE id = ? AND EXISTS (SELECT 1 FROM couples WHERE id = ?)`)
+        .bind(now, requestId, coupleId),
+      db.prepare(`UPDATE couple_requests SET status = 'canceled', updated_at = ?
+        WHERE id != ? AND status = 'pending' AND (sender_id IN (?, ?) OR receiver_id IN (?, ?))
+        AND EXISTS (SELECT 1 FROM couples WHERE id = ?)`)
+        .bind(now, requestId, senderId, receiverId, senderId, receiverId, coupleId),
+    ]) as { success: boolean; meta: { changes: number } }[]
+    if (!insert?.success || !insert.meta.changes) {
+      return { success: false, error: "Lời mời không còn hiệu lực." }
+    }
+  } else {
+    targetRequest.status = "accepted"
+    targetRequest.updated_at = now
+    couplesCache.set(coupleId, newCouple)
+    for (const r of requestsCache.values()) {
+      if (r.status === "pending" && [r.sender_id, r.receiver_id].some(id => id === senderId || id === receiverId)) {
         r.status = "canceled"
         r.updated_at = now
       }
-    }
-  }
-
-  // Persist to D1
-  if (db) {
-    try {
-      // 1. Mark request accepted
-      await db
-        .prepare("UPDATE couple_requests SET status = 'accepted', updated_at = ? WHERE id = ?")
-        .bind(now, requestId)
-        .run()
-
-      // 2. Insert new couple
-      await db
-        .prepare(
-          "INSERT INTO couples (id, user_1, user_2, anniversary_date, nickname_1, nickname_2, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        )
-        .bind(
-          newCouple.id,
-          newCouple.user_1,
-          newCouple.user_2,
-          newCouple.anniversary_date,
-          newCouple.nickname_1,
-          newCouple.nickname_2,
-          newCouple.status,
-          newCouple.created_at,
-          newCouple.updated_at
-        )
-        .run()
-
-      // 3. Cancel other pending requests
-      await db
-        .prepare(
-          "UPDATE couple_requests SET status = 'canceled', updated_at = ? WHERE id != ? AND status = 'pending' AND (sender_id IN (?, ?) OR receiver_id IN (?, ?))"
-        )
-        .bind(now, requestId, senderId, receiverId, senderId, receiverId)
-        .run()
-    } catch (err) {
-      console.error("[D1] Error accepting couple request:", err)
     }
   }
 
@@ -360,7 +337,7 @@ export async function rejectCoupleRequest(
   requestId: string,
   userId: string
 ): Promise<{ success: boolean; error?: string }> {
-  let targetRequest: CoupleRequest | undefined = requestsCache.get(requestId)
+  let targetRequest: CoupleRequest | undefined = db ? undefined : requestsCache.get(requestId)
 
   if (db) {
     try {
@@ -373,6 +350,7 @@ export async function rejectCoupleRequest(
       }
     } catch (err) {
       console.error("[D1] Error fetching request to reject:", err)
+      throw err
     }
   }
 
@@ -391,7 +369,7 @@ export async function rejectCoupleRequest(
   const now = Date.now()
   targetRequest.status = "rejected"
   targetRequest.updated_at = now
-  requestsCache.set(targetRequest.id, targetRequest)
+  if (!db) requestsCache.set(targetRequest.id, targetRequest)
 
   if (db) {
     try {
@@ -401,6 +379,7 @@ export async function rejectCoupleRequest(
         .run()
     } catch (err) {
       console.error("[D1] Error rejecting request:", err)
+      throw err
     }
   }
 
@@ -415,7 +394,7 @@ export async function cancelCoupleRequest(
   requestId: string,
   userId: string
 ): Promise<{ success: boolean; error?: string }> {
-  let targetRequest: CoupleRequest | undefined = requestsCache.get(requestId)
+  let targetRequest: CoupleRequest | undefined = db ? undefined : requestsCache.get(requestId)
 
   if (db) {
     try {
@@ -428,6 +407,7 @@ export async function cancelCoupleRequest(
       }
     } catch (err) {
       console.error("[D1] Error fetching request to cancel:", err)
+      throw err
     }
   }
 
@@ -446,7 +426,7 @@ export async function cancelCoupleRequest(
   const now = Date.now()
   targetRequest.status = "canceled"
   targetRequest.updated_at = now
-  requestsCache.set(targetRequest.id, targetRequest)
+  if (!db) requestsCache.set(targetRequest.id, targetRequest)
 
   if (db) {
     try {
@@ -456,6 +436,7 @@ export async function cancelCoupleRequest(
         .run()
     } catch (err) {
       console.error("[D1] Error canceling request:", err)
+      throw err
     }
   }
 
@@ -470,7 +451,7 @@ export async function unpairCouple(
   coupleId: string,
   userId: string
 ): Promise<{ success: boolean; error?: string }> {
-  let couple: Couple | undefined = couplesCache.get(coupleId)
+  let couple: Couple | undefined = db ? undefined : couplesCache.get(coupleId)
 
   if (db) {
     try {
@@ -483,6 +464,7 @@ export async function unpairCouple(
       }
     } catch (err) {
       console.error("[D1] Error fetching couple to unpair:", err)
+      throw err
     }
   }
 
@@ -501,7 +483,7 @@ export async function unpairCouple(
   const now = Date.now()
   couple.status = "separated"
   couple.updated_at = now
-  couplesCache.set(couple.id, couple)
+  if (!db) couplesCache.set(couple.id, couple)
 
   if (db) {
     try {
@@ -511,6 +493,7 @@ export async function unpairCouple(
         .run()
     } catch (err) {
       console.error("[D1] Error updating couple to separated:", err)
+      throw err
     }
   }
 
@@ -531,7 +514,7 @@ export async function updateAnniversary(
     return { success: false, error: "Invalid anniversary date" }
   }
 
-  let couple: Couple | undefined = couplesCache.get(coupleId)
+  let couple: Couple | undefined = db ? undefined : couplesCache.get(coupleId)
 
   if (db) {
     try {
@@ -544,6 +527,7 @@ export async function updateAnniversary(
       }
     } catch (err) {
       console.error("[D1] Error fetching couple to update anniversary:", err)
+      throw err
     }
   }
 
@@ -562,7 +546,7 @@ export async function updateAnniversary(
   const now = Date.now()
   couple.anniversary_date = trimmedDate
   couple.updated_at = now
-  couplesCache.set(couple.id, couple)
+  if (!db) couplesCache.set(couple.id, couple)
 
   if (db) {
     try {
@@ -572,6 +556,7 @@ export async function updateAnniversary(
         .run()
     } catch (err) {
       console.error("[D1] Error updating anniversary date:", err)
+      throw err
     }
   }
 
@@ -586,75 +571,79 @@ export async function getRecentMessages(
   coupleId: string,
   limit = 100
 ): Promise<CoupleMessage[]> {
-  if (db) {
-    try {
-      const stmt = db.prepare(
-        "SELECT id, couple_id, sender_id, text, type, status, created_at FROM couple_messages WHERE couple_id = ? ORDER BY created_at ASC LIMIT ?"
-      )
-      const { results } = await stmt.bind(coupleId, limit).all<CoupleMessage>()
-      if (results && results.length > 0) {
-        return results
-      }
-    } catch (err) {
-      console.error("[D1] Error fetching messages:", err)
-    }
-  }
-
-  // Fallback in-memory
-  const cached = messagesCache.get(coupleId) || []
-  return cached.slice(-limit)
+  if (!db) return (messagesCache.get(coupleId) || []).slice(-limit)
+  const { results } = await db.prepare(
+    "SELECT * FROM couple_messages WHERE couple_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?"
+  ).bind(coupleId, limit).all<CoupleMessage>()
+  return (results || []).reverse()
 }
 
-/**
- * Lưu tin nhắn mới vào D1 và tự động giới hạn maxLimit tin gần nhất
- */
+// Gửi lại cùng mã chỉ lấy bản đã lưu, kể cả khi phản hồi đầu tiên bị mất.
 export async function saveMessage(
   db: D1Database | undefined,
   message: CoupleMessage,
-  maxLimit = 100
-): Promise<void> {
-  // Update in-memory fallback
-  const cached = messagesCache.get(message.couple_id) || []
-  cached.push(message)
-  if (cached.length > maxLimit) {
-    cached.splice(0, cached.length - maxLimit)
-  }
-  messagesCache.set(message.couple_id, cached)
-
+  maxLimit = 100,
+): Promise<CoupleMessage> {
   if (!db) {
-    return
+    const cached = messagesCache.get(message.couple_id) || []
+    const previous = cached.find(item => item.id === message.id)
+    if (previous) return previous
+    messagesCache.set(message.couple_id, [...cached, message].slice(-maxLimit))
+    return message
   }
-
+  const inserted = await db.prepare(
+    "INSERT INTO couple_messages (id, couple_id, sender_id, text, type, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"
+  ).bind(message.id, message.couple_id, message.sender_id, message.text,
+    message.type || "text", message.status || "sent", message.created_at).run()
+  if (!inserted.success) throw new Error("Không thể lưu tin nhắn")
+  if ((inserted.meta as { changes?: number })?.changes === 0) {
+    const original = await db.prepare(
+      "SELECT * FROM couple_messages WHERE id = ? AND couple_id = ? AND sender_id = ?"
+    ).bind(message.id, message.couple_id, message.sender_id).first<CoupleMessage>()
+    if (!original) throw new Error("Mã tin nhắn không hợp lệ")
+    return original
+  }
   try {
-    // 1. Chèn tin nhắn mới
-    const insertStmt = db.prepare(
-      "INSERT INTO couple_messages (id, couple_id, sender_id, text, type, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-    )
-    await insertStmt
-      .bind(
-        message.id,
-        message.couple_id,
-        message.sender_id,
-        message.text,
-        message.type || "text",
-        message.status || "sent",
-        message.created_at
-      )
-      .run()
-
-    // 2. Dọn dẹp tin nhắn vượt quá maxLimit
-    const cleanupStmt = db.prepare(`
-      DELETE FROM couple_messages 
-      WHERE couple_id = ? 
-        AND id NOT IN (
-          SELECT id FROM couple_messages 
-          WHERE couple_id = ? 
-          ORDER BY created_at DESC 
-          LIMIT ?
-        )
-    `)
-    await cleanupStmt.bind(message.couple_id, message.couple_id, maxLimit).run()
+    await db.prepare(`
+      DELETE FROM couple_messages WHERE couple_id = ? AND id NOT IN (
+        SELECT id FROM couple_messages WHERE couple_id = ?
+        ORDER BY created_at DESC, rowid DESC LIMIT ?
+      )`).bind(message.couple_id, message.couple_id, maxLimit).run()
   } catch (err) {
-    console.error("[D1] Error saving message:", err)
+    console.error("[D1] Message cleanup failed", err)
   }
+  return message
+}
+
+/**
+ * Kiểm tra userId có phải thành viên active của coupleId hay không
+ */
+export async function isCoupleParticipant(
+  db: D1Database | undefined,
+  coupleId: string,
+  userId: string
+): Promise<boolean> {
+  if (!coupleId || !userId) return false
+
+  if (db) {
+    try {
+      const row = await db
+        .prepare(
+          "SELECT id FROM couples WHERE id = ? AND (user_1 = ? OR user_2 = ?) AND status = 'active' LIMIT 1"
+        )
+        .bind(coupleId, userId, userId)
+        .first<{ id: string }>()
+      return Boolean(row)
+    } catch (err) {
+      console.error("[D1] Error verifying couple participant:", err)
+      return false
+    }
+  }
+
+  const cached = couplesCache.get(coupleId)
+  return Boolean(
+    cached &&
+      cached.status === "active" &&
+      (cached.user_1 === userId || cached.user_2 === userId)
+  )
 }

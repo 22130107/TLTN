@@ -342,6 +342,42 @@ async function runTests() {
   assert.equal(nonWsRes.status, 426)
   pass("Non-websocket connection to other paths returns 426 Expected Upgrade: websocket")
 
+  // -------------------------------------------------------------
+  // Test 11: Production Auth Enforcement
+  // -------------------------------------------------------------
+  console.log("\nSuite 11: Production Auth & CORS Security")
+
+  const prodEnv = {
+    ENVIRONMENT: "production",
+    SUPABASE_URL: "https://example.supabase.co",
+    SUPABASE_ANON_KEY: "anon-key",
+    ALLOWED_ORIGINS: "https://hyun.example.com",
+  }
+
+  const unauthProdReq = new Request("http://localhost/api/couple/status?userId=user_alpha", {
+    method: "GET",
+  })
+  const unauthProdRes = await worker.fetch(unauthProdReq, prodEnv)
+  assert.equal(unauthProdRes.status, 401)
+  pass("Production worker rejects unauthenticated HTTP requests with 401")
+
+  const unauthWsReq = new Request("http://localhost/ws?coupleId=cpl-1&userId=user_alpha", {
+    method: "GET",
+    headers: { Upgrade: "websocket" },
+  })
+  const unauthWsRes = await worker.fetch(unauthWsReq, prodEnv)
+  assert.equal(unauthWsRes.status, 401)
+  pass("Production worker rejects unauthenticated WebSocket upgrades with 401")
+
+  const evilCorsReq = new Request("http://localhost/health", {
+    method: "GET",
+    headers: { Origin: "https://evil.attacker.com" },
+  })
+  const evilCorsRes = await worker.fetch(evilCorsReq, prodEnv)
+  assert.equal(evilCorsRes.headers.get("Access-Control-Allow-Credentials"), null)
+  assert.equal(evilCorsRes.headers.get("Access-Control-Allow-Origin"), "*")
+  pass("Worker does not reflect untrusted Origin with Allow-Credentials")
+
   console.log("\n\x1b[32m✨ ALL HTTP REST API TESTS PASSED SUCCESSFULLY! ✨\x1b[0m\n")
 }
 

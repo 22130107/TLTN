@@ -1,11 +1,37 @@
 "use client" /* Breadcrumb Navigation */ /* Main Header Info Row */ /* Rating Stars */ /* Location */ /* Action Buttons: Favorite & Share */ /* Action Buttons: Favorite & Share */
-import { useState } from "react"
+import { useEffect, useState } from "react"
+import { parseHours, visitFits } from "@/services/tourHours"
+import { PlaceRating } from "./PlaceReviews"
 import Link from "next/link"
 import { useFavorites } from "@/contexts/FavoritesContext"
 import type { PlaceDetailModel } from "@/types/placeDetail"
 
 interface ModernPlaceDetailHeroProps {
   place: PlaceDetailModel
+}
+
+function OpeningStatus({ hours }: { hours: string }) {
+  const [open, setOpen] = useState<boolean | null>(null)
+  useEffect(() => {
+    const periods = parseHours(hours)
+    if (!periods) { setOpen(null); return }
+    const clock = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Ho_Chi_Minh", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    })
+    const update = () => {
+      const [hour, minute] = clock.format(new Date()).split(":").map(Number)
+      setOpen(visitFits(periods, hour * 60 + minute, 1))
+    }
+    update()
+    const timer = window.setInterval(update, 60000)
+    return () => window.clearInterval(timer)
+  }, [hours])
+  return (
+    <span title={hours} className={"rounded-full border border-slate-800 px-3 py-0.5 text-xs font-bold shadow-[1px_1px_0_#1E293B] " +
+      (open ? "bg-emerald-50 text-emerald-800" : "bg-slate-50 text-slate-700")}>
+      {open === null ? hours : open ? "Đang mở cửa" : "Ngoài giờ mở cửa"}
+    </span>
+  )
 }
 
 export default function ModernPlaceDetailHero({
@@ -56,9 +82,7 @@ export default function ModernPlaceDetailHero({
             >
               {place.categoryBadge}
             </span>
-            <span className="rounded-full bg-emerald-50 border border-[#1E293B] px-3 py-0.5 text-xs font-bold text-emerald-800 shadow-[1px_1px_0px_#1E293B]">
-              🟢 Đang mở cửa
-            </span>
+            <OpeningStatus hours={place.hours} />
             <span className="rounded-full bg-amber-50 border border-[#1E293B] px-3 py-0.5 text-xs font-bold text-amber-900 shadow-[1px_1px_0px_#1E293B]">
               {place.priceRange}
             </span>
@@ -77,10 +101,7 @@ export default function ModernPlaceDetailHero({
               >
                 <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
               </svg>
-              <span>{place.rating.toFixed(1)}</span>
-              <span className="text-slate-500 font-medium">
-                ({place.reviewCount})
-              </span>
+              <PlaceRating fallback={place.rating} />
             </div>
 
             <span className="text-[#1E293B]/40">•</span>

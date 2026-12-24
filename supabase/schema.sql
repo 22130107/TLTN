@@ -173,7 +173,7 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
-  CREATE POLICY "Allow service_role full itineraries" ON public.itineraries FOR ALL USING (true);
+  CREATE POLICY "Allow service_role full itineraries" ON public.itineraries FOR ALL TO service_role USING (true) WITH CHECK (true);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 -- 8. FAVORITES TABLE (User bookmarked places)
@@ -208,7 +208,7 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
-  CREATE POLICY "Allow service_role full places" ON public.places FOR ALL USING (true);
+  CREATE POLICY "Allow service_role full places" ON public.places FOR ALL TO service_role USING (true) WITH CHECK (true);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
@@ -216,7 +216,7 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
-  CREATE POLICY "Allow service_role full categories" ON public.categories FOR ALL USING (true);
+  CREATE POLICY "Allow service_role full categories" ON public.categories FOR ALL TO service_role USING (true) WITH CHECK (true);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
@@ -224,7 +224,7 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
-  CREATE POLICY "Allow service_role full reviews" ON public.reviews FOR ALL USING (true);
+  CREATE POLICY "Allow service_role full reviews" ON public.reviews FOR ALL TO service_role USING (true) WITH CHECK (true);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
@@ -232,15 +232,27 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
-  CREATE POLICY "Allow service_role full articles" ON public.articles FOR ALL USING (true);
+  CREATE POLICY "Allow service_role full articles" ON public.articles FOR ALL TO service_role USING (true) WITH CHECK (true);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+-- Profiles RLS Policies: Chỉ chủ tài khoản mới xem và chỉnh sửa hồ sơ chứa PII
+DO $$ BEGIN
+  CREATE POLICY "Users can read own profile" ON public.profiles
+    FOR SELECT TO authenticated USING (auth.uid() = id);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
-  CREATE POLICY "Allow public read profiles" ON public.profiles FOR SELECT USING (true);
+  CREATE POLICY "Users can insert own profile" ON public.profiles
+    FOR INSERT TO authenticated WITH CHECK (auth.uid() = id);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
-  CREATE POLICY "Allow service_role full profiles" ON public.profiles FOR ALL USING (true);
+  CREATE POLICY "Users can update own profile" ON public.profiles
+    FOR UPDATE TO authenticated USING (auth.uid() = id) WITH CHECK (auth.uid() = id);
+EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+DO $$ BEGIN
+  CREATE POLICY "Allow service_role full profiles" ON public.profiles FOR ALL TO service_role USING (true) WITH CHECK (true);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 -- Schedules RLS Policies: Chỉ user sở hữu mới có quyền xem & thao tác
@@ -256,7 +268,7 @@ EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
   CREATE POLICY "Users can update own schedules" ON public.schedules
-    FOR UPDATE TO authenticated USING (auth.uid() = user_id);
+    FOR UPDATE TO authenticated USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
@@ -265,7 +277,7 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
-  CREATE POLICY "Allow service_role full schedules" ON public.schedules FOR ALL USING (true);
+  CREATE POLICY "Allow service_role full schedules" ON public.schedules FOR ALL TO service_role USING (true) WITH CHECK (true);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 -- Favorites RLS Policies: Người dùng chỉ đọc và thao tác trên danh sách yêu thích của mình
@@ -285,7 +297,7 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
-  CREATE POLICY "Allow service_role full favorites" ON public.favorites FOR ALL USING (true);
+  CREATE POLICY "Allow service_role full favorites" ON public.favorites FOR ALL TO service_role USING (true) WITH CHECK (true);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 -- Articles & Reviews Insert Permissions
@@ -344,7 +356,7 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
-  CREATE POLICY "Allow service_role full couples" ON public.couples FOR ALL USING (true);
+  CREATE POLICY "Allow service_role full couples" ON public.couples FOR ALL TO service_role USING (true) WITH CHECK (true);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 -- Couple Requests RLS: Chỉ người gửi và người nhận mới có quyền xem & xử lý
@@ -364,7 +376,7 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
-  CREATE POLICY "Allow service_role full couple_requests" ON public.couple_requests FOR ALL USING (true);
+  CREATE POLICY "Allow service_role full couple_requests" ON public.couple_requests FOR ALL TO service_role USING (true) WITH CHECK (true);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 -- 12. COUPLE MESSAGES (Lưu trữ tin nhắn cặp đôi)
@@ -409,7 +421,45 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
-  CREATE POLICY "Allow service_role full couple_messages" ON public.couple_messages FOR ALL USING (true);
+  CREATE POLICY "Allow service_role full couple_messages" ON public.couple_messages FOR ALL TO service_role USING (true) WITH CHECK (true);
 EXCEPTION WHEN duplicate_object THEN null; END $$;
+
+-- Chỉ API phía máy chủ ghi dữ liệu. Góp ý thuộc về người gửi, trả lời đánh giá được công khai.
+BEGIN;
+CREATE TABLE IF NOT EXISTS public.feedback (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  schedule_id text REFERENCES public.schedules(id) ON DELETE SET NULL,
+  subject text NOT NULL CHECK (char_length(btrim(subject)) BETWEEN 1 AND 150),
+  message text NOT NULL CHECK (char_length(btrim(message)) BETWEEN 1 AND 2000),
+  status text NOT NULL DEFAULT 'open' CHECK (status IN ('open','processing','resolved')),
+  reply text CHECK (char_length(reply) <= 2000),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS feedback_user_date ON public.feedback(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS feedback_status_date ON public.feedback(status, created_at DESC);
+ALTER TABLE public.feedback ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.feedback FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.feedback TO authenticated;
+DO $admin$ BEGIN
+  CREATE POLICY feedback_owner_read ON public.feedback FOR SELECT TO authenticated USING (auth.uid() = user_id);
+EXCEPTION WHEN duplicate_object THEN null; END $admin$;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.feedback TO service_role;
+
+CREATE TABLE IF NOT EXISTS public.review_replies (
+  review_id uuid PRIMARY KEY REFERENCES public.reviews(id) ON DELETE CASCADE,
+  reply text NOT NULL CHECK (char_length(btrim(reply)) BETWEEN 1 AND 2000),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public.review_replies ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.review_replies FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.review_replies TO anon, authenticated;
+DO $admin$ BEGIN
+  CREATE POLICY review_replies_read ON public.review_replies FOR SELECT TO anon, authenticated USING (true);
+EXCEPTION WHEN duplicate_object THEN null; END $admin$;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.review_replies TO service_role;
+NOTIFY pgrst, 'reload schema';
+COMMIT;
 
 

@@ -6,7 +6,6 @@ import { supabase } from "@/lib/supabase/client"
 import {
   requestCurrentPosition,
   reverseGeocodeOsm,
-  saveUserLocation,
 } from "@/utils/geolocation"
 
 interface EditProfileModalProps {
@@ -24,7 +23,7 @@ export default function EditProfileModal({
   const [bio, setBio] = useState(profile?.bio || "")
   const [phone, setPhone] = useState(profile?.phone || "")
   const [locationName, setLocationName] = useState(
-    profile?.location_name || "TP. Hồ Chí Minh",
+    profile?.location_name || "",
   )
   const [latitude, setLatitude] = useState<number | null>(
     profile?.latitude ? Number(profile.latitude) : null,
@@ -40,21 +39,33 @@ export default function EditProfileModal({
   const [isSaving, setIsSaving] = useState(false)
   const [uploadStatus, setUploadStatus] = useState("")
   const [errorMsg, setErrorMsg] = useState("")
-  const [successMsg, setSuccessMsg] = useState("")
+  const dirty = useRef(false)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    if (profile) {
+    if (profile && !dirty.current) {
       setDisplayName(profile.display_name || "")
       setBio(profile.bio || "")
       setPhone(profile.phone || "")
-      setLocationName(profile.location_name || "TP. Hồ Chí Minh")
+      setLocationName(profile.location_name || "")
       setLatitude(profile.latitude ? Number(profile.latitude) : null)
       setLongitude(profile.longitude ? Number(profile.longitude) : null)
       setAvatarPreview(profile.avatar_url || "/img/profile-avatar.png")
     }
   }, [profile])
+
+  useEffect(() => {
+    return () => { if (avatarPreview.startsWith("blob:")) URL.revokeObjectURL(avatarPreview) }
+  }, [avatarPreview])
+
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !isSaving) onClose()
+    }
+    window.addEventListener("keydown", escape)
+    return () => window.removeEventListener("keydown", escape)
+  }, [isSaving, onClose])
 
   const handleGetGPS = async () => {
     setIsLocatingGPS(true)
@@ -63,21 +74,13 @@ export default function EditProfileModal({
       const pos = await requestCurrentPosition()
       const lat = pos.coords.latitude
       const lng = pos.coords.longitude
-      const acc = pos.coords.accuracy
       const geo = await reverseGeocodeOsm(lat, lng)
 
+      dirty.current = true
       setLocationName(geo.addressName)
       setLatitude(lat)
       setLongitude(lng)
 
-      saveUserLocation({
-        lat,
-        lng,
-        accuracy: acc,
-        addressName: geo.addressName,
-        city: geo.city,
-        isGPS: true,
-      })
     } catch (err: unknown) {
       setErrorMsg(
         err instanceof Error
@@ -101,12 +104,13 @@ export default function EditProfileModal({
       setErrorMsg("Dung lượng ảnh vượt quá 5MB. Vui lòng chọn ảnh nhỏ hơn.")
       return
     }
-    if (!file.type.startsWith("image/")) {
+    if (!["image/jpeg", "image/png", "image/webp", "image/avif"].includes(file.type)) {
       setErrorMsg("Vui lòng chọn file hình ảnh hợp lệ (JPG, PNG, WebP).")
       return
     }
 
     setErrorMsg("")
+    dirty.current = true
     setSelectedFile(file)
     const localPreviewUrl = URL.createObjectURL(file)
     setAvatarPreview(localPreviewUrl)
@@ -115,9 +119,12 @@ export default function EditProfileModal({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     setErrorMsg("")
-    setSuccessMsg("")
     setIsSaving(true)
 
+    if (isLocatingGPS) {
+      setIsSaving(false)
+      return
+    }
     if (!displayName.trim()) {
       setErrorMsg("Tên hiển thị không được để trống.")
       setIsSaving(false)
@@ -167,19 +174,16 @@ export default function EditProfileModal({
       display_name: displayName.trim(),
       bio: bio.trim(),
       phone: phone.trim(),
-      location_name: locationName.trim(),
-      ...(latitude !== null ? { latitude } : {}),
-      ...(longitude !== null ? { longitude } : {}),
+      ...(locationName.trim() !== (profile?.location_name || "") ||
+        latitude !== (profile?.latitude ?? null) || longitude !== (profile?.longitude ?? null)
+        ? { location_name: locationName.trim(), latitude, longitude } : {}),
       ...(finalAvatarUrl ? { avatar_url: finalAvatarUrl } : {}),
     })
 
     if (error) {
       setErrorMsg("Không thể cập nhật hồ sơ: " + error.message)
     } else {
-      setSuccessMsg("Cập nhật hồ sơ & ảnh đại diện thành công!")
-      setTimeout(() => {
-        onClose()
-      }, 1000)
+      onClose()
     }
 
     setIsSaving(false)
@@ -189,23 +193,23 @@ export default function EditProfileModal({
   if (!isOpen) return null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
       {}
       <div
         className="fixed inset-0 bg-black/40 backdrop-blur-xs transition-opacity"
-        onClick={onClose}
+        onClick={isSaving ? undefined : onClose}
         aria-hidden="true"
       />
 
       {}
-      <div className="relative z-10 w-full max-w-lg overflow-hidden rounded-xl border border-[#1E293B] bg-white p-5 sm:p-6 shadow-[3px_3px_0px_#1E293B] animate-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto">
+      <div role="dialog" aria-modal="true" aria-label="Chỉnh sửa hồ sơ" className="relative z-10 max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-xl border border-[#1E293B] bg-white p-5 sm:p-6 shadow-[3px_3px_0px_#1E293B] animate-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between pb-3 border-b border-[#E8DDD1] mb-4">
           <h2 className="text-base sm:text-[17px] font-bold text-[#1E293B]">
             Chỉnh sửa thông tin cá nhân
           </h2>
           <button
             type="button"
-            onClick={onClose}
+            onClick={isSaving ? undefined : onClose}
             className="size-7 rounded-md flex items-center justify-center text-gray-500 hover:bg-neutral-100 hover:text-black transition-colors cursor-pointer"
             aria-label="Đóng"
           >
@@ -218,13 +222,9 @@ export default function EditProfileModal({
             {errorMsg}
           </div>
         )}
-        {successMsg && (
-          <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs font-bold text-emerald-800 shadow-[1px_1px_0px_#1E293B]">
-            {successMsg}
-          </div>
-        )}
 
-        <form onSubmit={handleSave} className="space-y-4">
+
+        <form onChange={() => { dirty.current = true }} onSubmit={handleSave} className="space-y-4">
           {}
           <div className="flex flex-col sm:flex-row items-center gap-3.5 rounded-lg border border-[#1E293B] bg-[#FAF6F1]/50 p-3.5 shadow-[1px_1px_0px_#1E293B]">
             <div
@@ -292,6 +292,7 @@ export default function EditProfileModal({
             </label>
             <input
               type="text"
+              maxLength={80}
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               required
@@ -318,7 +319,8 @@ export default function EditProfileModal({
               <input
                 type="text"
                 value={locationName}
-                onChange={(e) => setLocationName(e.target.value)}
+                onChange={(e) => { setLocationName(e.target.value); setLatitude(null); setLongitude(null) }}
+                disabled={isLocatingGPS}
                 placeholder="Ví dụ: TP. Hồ Chí Minh"
                 className="w-full rounded-lg border border-[#1E293B] bg-white px-3 py-2 text-xs font-semibold text-[#1E293B] shadow-[1px_1px_0px_#1E293B] focus:border-[#E55067] focus:outline-none"
               />
@@ -333,7 +335,7 @@ export default function EditProfileModal({
               type="tel"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
-              placeholder="Ví dụ: 0799 013 785"
+              placeholder="Ví dụ: 0901 234 567"
               className="w-full rounded-lg border border-[#1E293B] bg-white px-3 py-2 text-xs font-semibold text-[#1E293B] shadow-[1px_1px_0px_#1E293B] focus:border-[#E55067] focus:outline-none"
             />
           </div>
@@ -344,6 +346,7 @@ export default function EditProfileModal({
             </label>
             <textarea
               rows={3}
+              maxLength={500}
               value={bio}
               onChange={(e) => setBio(e.target.value)}
               placeholder="Chia sẻ gu ẩm thực, món ăn bạn yêu thích..."
@@ -358,14 +361,14 @@ export default function EditProfileModal({
             <div className="flex items-center gap-2.5">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={isSaving ? undefined : onClose}
                 className="rounded-lg border border-[#1E293B] px-4 py-2 text-xs font-bold text-[#64748B] hover:bg-neutral-100 shadow-[1px_1px_0px_#1E293B] transition-colors cursor-pointer"
               >
                 Hủy
               </button>
               <button
                 type="submit"
-                disabled={isSaving}
+                disabled={isSaving || isLocatingGPS}
                 className="rounded-lg border border-[#1E293B] bg-[#E55067] hover:bg-[#d64058] px-5 py-2 text-xs font-bold text-white shadow-[1.5px_1.5px_0px_#1E293B] transition-colors disabled:opacity-50 cursor-pointer"
               >
                 {isSaving ? "Đang lưu..." : "Lưu thay đổi"}

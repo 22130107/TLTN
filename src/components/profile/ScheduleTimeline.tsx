@@ -6,6 +6,9 @@ export interface ScheduleTimelineProps {
   items: ScheduleItem[]
   selectedScheduleId: string | null
   onSelectSchedule: (id: string) => void
+  onEditSchedule?: (item: ScheduleItem) => void
+  onDeleteSchedule?: (id: string, placeName: string) => void
+  onClearAll?: () => void
   filterLabel?: string
 }
 
@@ -13,6 +16,9 @@ export default function ScheduleTimeline({
   items,
   selectedScheduleId,
   onSelectSchedule,
+  onEditSchedule,
+  onDeleteSchedule,
+  onClearAll,
   filterLabel,
 }: ScheduleTimelineProps) {
   const hasItems = items.length > 0
@@ -53,6 +59,17 @@ export default function ScheduleTimeline({
             <span className="inline-flex items-center rounded-full bg-[#FFF5EF] px-3 py-1 text-xs font-bold text-[#FF5376] border-2 border-[#1E293B] shadow-[1px_1px_0px_#1E293B]">
               Bộ lọc: <span className="ml-1 underline">{filterLabel}</span>
             </span>
+          )}
+          {hasItems && onClearAll && (
+            <button
+              type="button"
+              onClick={onClearAll}
+              className="inline-flex items-center gap-1 rounded-full bg-[#FFF1F2] hover:bg-[#FFE4E6] px-3 py-1 text-xs font-bold text-[#BE123C] border-2 border-[#1E293B] shadow-[2px_2px_0px_#1E293B] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all cursor-pointer"
+              title="Xóa toàn bộ lịch trình hiện tại để làm mới"
+            >
+              <span>🗑️</span>
+              <span>Làm sạch lịch</span>
+            </button>
           )}
           <span className="inline-flex items-center rounded-full bg-[#FF5376] px-3 py-1 text-xs font-extrabold text-white border-2 border-[#1E293B] shadow-[2px_2px_0px_#1E293B]">
             {items.length} điểm đến
@@ -119,6 +136,8 @@ export default function ScheduleTimeline({
                   item={item}
                   isSelected={isSelected}
                   onSelect={onSelectSchedule}
+                  onEdit={onEditSchedule}
+                  onDelete={onDeleteSchedule}
                 />
               </div>
             )

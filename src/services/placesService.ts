@@ -1,4 +1,6 @@
 import { createServerClient, isSupabaseConfigured } from "@/lib/supabase/server"
+import { readPlacePages } from "./placePages"
+import { priceBand } from "./placePrices"
 import { FEATURED_PLACES, type FeaturedPlace } from "@/data/featuredPlacesData"
 import { EXPLORE_PLACES, type ExplorePlace } from "@/data/explorePlacesData"
 import { getPlaceDetail } from "@/utils/placeResolver"
@@ -6,12 +8,22 @@ import type {
   PlaceDetailModel,
   MenuItem,
   AmenityItem,
-  ReviewItem,
 } from "@/types/placeDetail"
 import type { Database } from "@/lib/supabase/types"
 
 type PlaceRow = Database["public"]["Tables"]["places"]["Row"]
-type ReviewRow = Database["public"]["Tables"]["reviews"]["Row"]
+type ExploreRow = Pick<PlaceRow,
+  "id" | "name" | "badge" | "badge_color" | "rating" | "review_count" | "district" |
+  "address" | "tags" | "story" | "image" | "category_id" | "price_range" | "latitude" | "longitude"
+>
+
+// Keep imported ratings intact when a place has no HYUN reviews.
+function communityRating<T extends ExploreRow & { reviews?: { rating: number }[] }>(place: T) {
+  const ratings = place.reviews
+  if (!ratings?.length) return place
+  const score = ratings.reduce((sum, row) => sum + Number(row.rating), 0) / ratings.length
+  return { ...place, rating: Number(score.toFixed(1)), review_count: ratings.length }
+}
 
 /**
  * Lấy danh sách địa điểm nổi bật cho Trang chủ
@@ -24,7 +36,7 @@ export async function getFeaturedPlaces(): Promise<FeaturedPlace[]> {
     const supabase = createServerClient()
     const { data, error } = await supabase
       .from("places")
-      .select("*")
+      .select("*, reviews(rating)")
       .eq("is_featured", true)
       .order("rating", { ascending: false })
       .limit(4)
@@ -33,7 +45,7 @@ export async function getFeaturedPlaces(): Promise<FeaturedPlace[]> {
       // Thử fallback query top rating nếu chưa đánh dấu is_featured
       const fallbackQuery = await supabase
         .from("places")
-        .select("*")
+        .select("*, reviews(rating)")
         .order("rating", { ascending: false })
         .limit(4)
 
@@ -51,7 +63,7 @@ export async function getFeaturedPlaces(): Promise<FeaturedPlace[]> {
 }
 
 function mapPlacesToFeatured(rows: PlaceRow[]): FeaturedPlace[] {
-  return rows.map((p) => ({
+  return rows.map(communityRating).map((p) => ({
     id: p.id,
     name: p.name,
     image: p.image || "/img/card-sakura.png",
@@ -66,37 +78,9 @@ function mapPlacesToFeatured(rows: PlaceRow[]): FeaturedPlace[] {
   }))
 }
 
-export function mapPlaceRowToExplore(p: PlaceRow): ExplorePlace {
-  // Map category_id hợp lệ
-  const validCategories: ExplorePlace["categoryType"][] = [
-    "quan-an",
-    "ca-phe",
-    "nha-hang",
-    "via-he",
-    "khac",
-  ]
-  const categoryType = validCategories.includes(
-    p.category_id as ExplorePlace["categoryType"],
-  )
-    ? (p.category_id as ExplorePlace["categoryType"])
-    : "quan-an"
-
-  // Phân tích price_range sang enum format
-  let priceRangeEnum: ExplorePlace["priceRange"] = "100k-200k"
-  const priceText = p.price_range || "100.000₫ - 200.000₫"
-  if (priceText.includes("50.000") || priceText.includes("Dưới 100k")) {
-    priceRangeEnum = "duoi-100k"
-  } else if (
-    priceText.includes("200k-300k") ||
-    priceText.includes("250.000")
-  ) {
-    priceRangeEnum = "200k-300k"
-  } else if (
-    priceText.includes("Trên 300k") ||
-    priceText.includes("400.000")
-  ) {
-    priceRangeEnum = "tren-300k"
-  }
+export function mapPlaceRowToExplore(p: ExploreRow): ExplorePlace {
+  const categoryType = p.category_id || "khac"
+  const priceText = p.price_range?.trim() || "Chưa cập nhật giá"
 
   return {
     id: p.id,
@@ -104,17 +88,18 @@ export function mapPlaceRowToExplore(p: PlaceRow): ExplorePlace {
     badge: p.badge || "Địa điểm ngon",
     badgeColor: p.badge_color || "bg-[#FF5376]",
     rating: Number(p.rating) || 5.0,
-    reviewCount: `${p.review_count || 100}+ đánh giá`,
+    reviewCount: `${p.review_count ?? 0} đánh giá`,
     distance: 1.5,
     distanceText: "1.5 km",
     district: p.district || "TP. Hồ Chí Minh",
+    address: p.address,
     tags: p.tags && p.tags.length > 0 ? p.tags : ["Món ngon"],
     description:
       p.story ||
       "Địa điểm ẩm thực chuẩn vị với không gian ấm cúng và phong cách phục vụ chu đáo.",
     image: p.image || "/img/card-sakura.png",
     categoryType,
-    priceRange: priceRangeEnum,
+    priceRange: p.price_range?.trim() ? priceBand(priceText) : "unknown",
     priceText,
     latitude:
       p.latitude !== null && p.latitude !== undefined
@@ -136,17 +121,13 @@ export async function getExplorePlaces(): Promise<ExplorePlace[]> {
   }
   try {
     const supabase = createServerClient()
-    const { data, error } = await supabase
+    const data = await readPlacePages((from, to) => supabase
       .from("places")
-      .select("*")
-      .order("rating", { ascending: false })
-      .limit(200)
-
-    if (error || !data || data.length === 0) {
-      return EXPLORE_PLACES
-    }
-
-    return (data as PlaceRow[]).map(mapPlaceRowToExplore)
+      .select("id,name,badge,badge_color,rating,review_count,district,address,tags,story,image,category_id,price_range,latitude,longitude,reviews(rating)", { count: "exact" })
+      .order("id").range(from, to))
+    if (!data.length) return EXPLORE_PLACES
+    return data.map(communityRating).map(mapPlaceRowToExplore)
+      .sort((a, b) => b.rating - a.rating)
   } catch (err) {
     console.error("[placesService] getExplorePlaces error:", err)
     return EXPLORE_PLACES
@@ -154,7 +135,7 @@ export async function getExplorePlaces(): Promise<ExplorePlace[]> {
 }
 
 /**
- * Lấy chi tiết 1 địa điểm kèm theo đánh giá (reviews)
+ * Lấy chi tiết địa điểm. Phần nhận xét được tải độc lập để luôn hiển thị dữ liệu mới.
  */
 export async function getPlaceDetailById(
   id: string,
@@ -191,35 +172,6 @@ export async function getPlaceDetailById(
 
     const p = place as PlaceRow
 
-    // Query reviews tương ứng nếu có
-    const { data: reviewsData } = await supabase
-      .from("reviews")
-      .select("*")
-      .eq("place_id", id)
-      .order("created_at", { ascending: false })
-
-    const reviews: ReviewItem[] =
-      reviewsData && reviewsData.length > 0
-        ? (reviewsData as unknown as ReviewRow[]).map((r) => ({
-            author: r.author_name,
-            avatar:
-              r.author_avatar ||
-              "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=120&auto=format&fit=crop&q=80",
-            rating: Number(r.rating) || 5.0,
-            date: new Date(r.created_at).toLocaleDateString("vi-VN"),
-            comment: r.comment,
-          }))
-        : [
-            {
-              author: "Khách hàng HYUN",
-              avatar:
-                "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=120&auto=format&fit=crop&q=80",
-              rating: Number(p.rating) || 5.0,
-              date: "Gần đây",
-              comment:
-                "Món ăn chuẩn vị, không gian quán rất ấm cúng và phục vụ nhiệt tình!",
-            },
-          ]
 
     // Parse JSONB cho menuItems & amenities
     let menuItems: MenuItem[] = []
@@ -247,14 +199,14 @@ export async function getPlaceDetailById(
       categoryBadge: p.badge || "Ẩm thực",
       badgeColor: p.badge_color || "bg-[#FF5376]",
       rating: Number(p.rating) || 5.0,
-      reviewCount: `${p.review_count || 100} đánh giá`,
-      priceRange: p.price_range || "100.000₫ - 300.000₫",
+      reviewCount: `${p.review_count ?? 0} đánh giá`,
+      priceRange: p.price_range || "Chưa cập nhật giá",
       city: p.city || "TP. Hồ Chí Minh",
       district: p.district || "Quận 1",
       address: p.address,
-      hours: p.hours || "09:00 - 22:00",
+      hours: p.hours || "Chưa cập nhật giờ mở cửa",
       isOpen: true,
-      phone: p.phone || "0901 234 567",
+      phone: p.phone || "",
       image: p.image || "/img/card-sakura.png",
       tags: p.tags && p.tags.length > 0 ? p.tags : ["Món ngon"],
       story:
@@ -262,7 +214,7 @@ export async function getPlaceDetailById(
         "Địa điểm ẩm thực mang hương vị truyền thống đậm đà, được chọn lọc kỹ lưỡng bởi đội ngũ HYUN.",
       menuItems,
       amenities,
-      reviews,
+      reviews: [],
     }
   } catch (err) {
     console.error("[placesService] getPlaceDetailById error:", err)

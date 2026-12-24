@@ -6,6 +6,8 @@ export interface ScheduleItemCardProps {
   item: ScheduleItem
   isSelected: boolean
   onSelect: (id: string) => void
+  onEdit?: (item: ScheduleItem) => void
+  onDelete?: (id: string, placeName: string) => void
 }
 
 function formatDate(dateStr: string): string {
@@ -46,6 +48,8 @@ export default function ScheduleItemCard({
   item,
   isSelected,
   onSelect,
+  onEdit,
+  onDelete,
 }: ScheduleItemCardProps) {
   const statusInfo = statusConfig[item.status] || {
     label: item.status,
@@ -148,19 +152,51 @@ export default function ScheduleItemCard({
         </div>
 
         {}
-        <div className="mt-4 pt-3 border-t border-[#1E293B]/10 flex items-center justify-between">
+        <div className="mt-4 pt-3 border-t border-[#1E293B]/10 flex flex-wrap items-center justify-between gap-2.5">
           <span className="text-xs font-bold text-slate-500">
             👥 {item.guestsCount} khách đặt hẹn
           </span>
 
-          <Link
-            href={`/places/${item.placeId || item.id}`}
-            onClick={(e) => e.stopPropagation()}
-            className="inline-flex items-center gap-1 rounded-xl border-2 border-[#1E293B] bg-[#FF5376] px-3 py-1 text-xs font-extrabold text-white shadow-[2px_2px_0px_#1E293B] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all"
-          >
-            <span>Chi tiết quán</span>
-            <span>→</span>
-          </Link>
+          <div className="flex items-center gap-2">
+            {onEdit && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onEdit(item)
+                }}
+                className="inline-flex items-center gap-1 rounded-xl border-2 border-[#1E293B] bg-[#FFF8EB] hover:bg-[#FFEEC7] px-2.5 py-1 text-xs font-extrabold text-[#92400E] shadow-[2px_2px_0px_#1E293B] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all cursor-pointer"
+                title="Chỉnh sửa giờ hẹn, ngày hẹn hoặc ghi chú"
+              >
+                <span>✏️</span>
+                <span>Sửa</span>
+              </button>
+            )}
+
+            {onDelete && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onDelete(item.id, item.placeName)
+                }}
+                className="inline-flex items-center gap-1 rounded-xl border-2 border-[#1E293B] bg-[#FFF1F2] hover:bg-[#FFE4E6] px-2.5 py-1 text-xs font-extrabold text-[#BE123C] shadow-[2px_2px_0px_#1E293B] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all cursor-pointer"
+                title="Xóa điểm hẹn này khỏi lịch trình"
+              >
+                <span>🗑️</span>
+                <span>Xóa</span>
+              </button>
+            )}
+
+            <Link
+              href={`/places/${item.placeId || item.id}`}
+              onClick={(e) => e.stopPropagation()}
+              className="inline-flex items-center gap-1 rounded-xl border-2 border-[#1E293B] bg-[#FF5376] hover:bg-[#FF3B65] px-3 py-1 text-xs font-extrabold text-white shadow-[2px_2px_0px_#1E293B] hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all"
+            >
+              <span>Chi tiết</span>
+              <span>→</span>
+            </Link>
+          </div>
         </div>
       </div>
     </div>

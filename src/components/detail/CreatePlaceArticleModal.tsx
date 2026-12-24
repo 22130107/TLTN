@@ -1,8 +1,13 @@
 "use client"
 
-import { useState, useEffect, useMemo } from "react"
+import { useState, useEffect, useMemo, useRef } from "react"
 import { useAuth } from "@/contexts/AuthContext"
 import { createPlaceArticle } from "@/services/articlesService"
+import {
+  compressImageToWebP,
+  uploadImageToR2,
+} from "@/utils/imageCompression"
+import { isSafeImageUrl } from "@/utils/urlValidation"
 import type { PlaceDetailModel } from "@/types/placeDetail"
 import type {
   Article,
@@ -27,6 +32,14 @@ interface CategoryOption {
 interface QuickImageItem {
   url: string
   label: string
+}
+
+interface GalleryImageItem {
+  url: string
+  label?: string
+  sizeKB?: number
+  originalSizeKB?: number
+  isLocal?: boolean
 }
 
 const CATEGORY_OPTIONS: CategoryOption[] = [
@@ -67,6 +80,7 @@ export default function CreatePlaceArticleModal({
   const [title, setTitle] = useState("")
   const [category, setCategory] = useState<ArticleCategory>("review")
   const [coverImage, setCoverImage] = useState("")
+  const [galleryItems, setGalleryItems] = useState<GalleryImageItem[]>([])
   const [recommendedDish, setRecommendedDish] = useState("")
   const [costPerPerson, setCostPerPerson] = useState("")
   const [content, setContent] = useState("")
@@ -74,8 +88,14 @@ export default function CreatePlaceArticleModal({
   const [quoteAuthor, setQuoteAuthor] = useState("")
   const [tags, setTags] = useState("")
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isUploadingImages, setIsUploadingImages] = useState(false)
+  const [uploadProgressText, setUploadProgressText] = useState("")
+  const [uploadErrorMsg, setUploadErrorMsg] = useState("")
+  const [isDragging, setIsDragging] = useState(false)
   const [errorMsg, setErrorMsg] = useState("")
   const [imageError, setImageError] = useState(false)
+
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   // Initialize form defaults when modal opens or place changes
   useEffect(() => {
@@ -83,6 +103,7 @@ export default function CreatePlaceArticleModal({
       setTitle("")
       setCategory("review")
       setCoverImage(place.image || "")
+      setGalleryItems([])
       setRecommendedDish(
         place.menuItems?.find((m) => m.isSignature)?.name ||
           place.menuItems?.[0]?.name ||
@@ -94,6 +115,10 @@ export default function CreatePlaceArticleModal({
       setQuoteAuthor("")
       setTags(place.tags?.join(", ") || "")
       setErrorMsg("")
+      setUploadErrorMsg("")
+      setUploadProgressText("")
+      setIsUploadingImages(false)
+      setIsDragging(false)
       setImageError(false)
     }
   }, [isOpen, place])
@@ -103,13 +128,13 @@ export default function CreatePlaceArticleModal({
     if (!isOpen) return
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isSubmitting) {
+      if (e.key === "Escape" && !isSubmitting && !isUploadingImages) {
         onClose()
       }
     }
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [isOpen, isSubmitting, onClose])
+  }, [isOpen, isSubmitting, isUploadingImages, onClose])
 
   // Body scroll lock
   useEffect(() => {
@@ -162,9 +187,126 @@ export default function CreatePlaceArticleModal({
     }
   }
 
+  const handleLocalFilesUpload = async (fileList: FileList | File[]) => {
+    if (!user) {
+      setUploadErrorMsg("Bạn cần đăng nhập tài khoản trước khi tải ảnh lên.")
+      openAuthModal("login")
+      return
+    }
+
+    const rawFiles = Array.from(fileList)
+    if (rawFiles.length === 0) return
+
+    const imageFiles = rawFiles.filter((f) => f.type.startsWith("image/"))
+    if (imageFiles.length === 0) {
+      setUploadErrorMsg(
+        "Không có file hình ảnh hợp lệ. Vui lòng chọn file JPG, PNG, WebP...",
+      )
+      return
+    }
+
+    setUploadErrorMsg("")
+    setIsUploadingImages(true)
+
+    const shouldAutoAssignCover =
+      galleryItems.length === 0 || !coverImage.trim()
+    let firstUploadedUrl: string | null = null
+    const failedNames: string[] = []
+
+    for (let i = 0; i < imageFiles.length; i++) {
+      const file = imageFiles[i]
+      setUploadProgressText(
+        `Đang nén sang WebP & tải lên (${i + 1}/${imageFiles.length})...`,
+      )
+      try {
+        const compressed = await compressImageToWebP(file, {
+          maxWidth: 1920,
+          maxHeight: 1920,
+          quality: 0.85,
+        })
+        const uploaded = await uploadImageToR2(compressed.file, "articles")
+        const sizeKB = Math.max(1, Math.round(compressed.compressedSize / 1024))
+        const originalSizeKB = Math.max(
+          1,
+          Math.round(compressed.originalSize / 1024),
+        )
+
+        if (!firstUploadedUrl) {
+          firstUploadedUrl = uploaded.url
+        }
+
+        setGalleryItems((prev) => {
+          if (prev.some((item) => item.url === uploaded.url)) return prev
+          return [
+            ...prev,
+            {
+              url: uploaded.url,
+              label: compressed.file.name,
+              sizeKB,
+              originalSizeKB,
+              isLocal: true,
+            },
+          ]
+        })
+      } catch (err) {
+        console.error("[CreatePlaceArticleModal] Upload error:", err)
+        failedNames.push(file.name)
+      }
+    }
+
+    if (firstUploadedUrl && shouldAutoAssignCover) {
+      setCoverImage(firstUploadedUrl)
+      setImageError(false)
+    }
+
+    if (failedNames.length > 0) {
+      setUploadErrorMsg(
+        `Không thể tải lên ${failedNames.length} ảnh (${failedNames.join(", ")}). Vui lòng thử lại.`,
+      )
+    }
+
+    setUploadProgressText("")
+    setIsUploadingImages(false)
+
+    if (fileInputRef.current) {
+      fileInputRef.current.value = ""
+    }
+  }
+
+  const handleAddCurrentUrlToGallery = () => {
+    const trimmed = coverImage.trim()
+    if (!trimmed) return
+    if (!isSafeImageUrl(trimmed)) {
+      setUploadErrorMsg(
+        "Đường dẫn ảnh không hợp lệ. Vui lòng sử dụng link https://, http:// hoặc đường dẫn nội bộ.",
+      )
+      return
+    }
+    setUploadErrorMsg("")
+    setGalleryItems((prev) => {
+      if (prev.some((item) => item.url === trimmed)) return prev
+      return [...prev, { url: trimmed, label: "Ảnh từ URL", isLocal: false }]
+    })
+  }
+
+  const handleRemoveGalleryItem = (urlToRemove: string) => {
+    const remaining = galleryItems.filter((item) => item.url !== urlToRemove)
+    setGalleryItems(remaining)
+
+    if (coverImage === urlToRemove) {
+      setCoverImage(remaining[0]?.url || place.image || "")
+      setImageError(false)
+    }
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setErrorMsg("")
+
+    if (isUploadingImages) {
+      setErrorMsg("Vui lòng đợi quá trình nén và tải ảnh lên hoàn tất.")
+      return
+    }
 
     if (!user) {
       setErrorMsg("Bạn cần đăng nhập tài khoản để gửi bài viết nhận xét quán ăn.")
@@ -181,6 +323,12 @@ export default function CreatePlaceArticleModal({
     const trimmedCover = coverImage.trim()
     if (!trimmedCover) {
       setErrorMsg("Vui lòng chọn hoặc nhập URL ảnh bìa cho bài viết.")
+      return
+    }
+    if (!isSafeImageUrl(trimmedCover)) {
+      setErrorMsg(
+        "URL ảnh bìa không hợp lệ. Chỉ chấp nhận đường dẫn http(s):// hoặc nội bộ /.",
+      )
       return
     }
 
@@ -229,11 +377,19 @@ export default function CreatePlaceArticleModal({
 
     const authorRole = profile?.bio || "Thành viên cộng đồng"
 
+    const finalGallery =
+      galleryItems.length > 0
+        ? Array.from(
+            new Set([trimmedCover, ...galleryItems.map((item) => item.url)]),
+          )
+        : []
+
     const input: CreatePlaceArticleInput = {
       title: trimmedTitle,
       category,
       categoryLabel,
       coverImage: trimmedCover,
+      gallery: finalGallery,
       excerpt,
       content: finalContent,
       quoteText: quoteText.trim() || undefined,
@@ -271,7 +427,7 @@ export default function CreatePlaceArticleModal({
       <div
         className="fixed inset-0 bg-[#1E293B]/65 backdrop-blur-xs transition-opacity"
         onClick={() => {
-          if (!isSubmitting) onClose()
+          if (!isSubmitting && !isUploadingImages) onClose()
         }}
       />
 
@@ -308,7 +464,7 @@ export default function CreatePlaceArticleModal({
           <button
             type="button"
             onClick={onClose}
-            disabled={isSubmitting}
+            disabled={isSubmitting || isUploadingImages}
             aria-label="Đóng cửa sổ"
             className="flex size-8 shrink-0 items-center justify-center rounded-full border border-[#1E293B] bg-white text-[#1E293B] font-black text-sm shadow-[1.5px_1.5px_0px_#1E293B] hover:bg-slate-100 active:translate-y-0.5 transition-all disabled:opacity-50 cursor-pointer"
           >
@@ -452,18 +608,206 @@ export default function CreatePlaceArticleModal({
             </div>
           </div>
 
-          {/* Block 2: Cover Image */}
+          {/* Block 2: Cover Image & Local WebP Multi-Upload Gallery */}
           <div className="rounded-xl border border-[#1E293B] bg-white p-4 sm:p-5 shadow-[2px_2px_0px_#1E293B]">
-            <div className="flex items-center gap-2 mb-3">
-              <span className="flex size-6 items-center justify-center rounded-md bg-blue-100 border border-[#1E293B] text-xs font-black">
-                2
-              </span>
-              <h3 className="text-sm sm:text-base font-black text-[#1E293B]">
-                Ảnh Bìa Bài Viết
-              </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2">
+                <span className="flex size-6 items-center justify-center rounded-md bg-blue-100 border border-[#1E293B] text-xs font-black">
+                  2
+                </span>
+                <h3 className="text-sm sm:text-base font-black text-[#1E293B]">
+                  Ảnh Bìa & Bộ Sưu Tập Ảnh
+                </h3>
+              </div>
+              {galleryItems.length > 0 && (
+                <span className="rounded-full border border-[#1E293B] bg-[#FFE4E8] px-2.5 py-0.5 text-[11px] font-black text-[#E55067]">
+                  {galleryItems.length} ảnh trong album
+                </span>
+              )}
             </div>
 
-            <div className="space-y-3.5">
+            <div className="space-y-4">
+              {/* Multi-image Local Upload Dropzone */}
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-xs sm:text-sm font-extrabold text-[#1E293B]">
+                    Tải nhiều ảnh từ máy tính (Tự động nén WebP)
+                  </span>
+                  <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                    Auto WebP
+                  </span>
+                </div>
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  disabled={isUploadingImages || isSubmitting}
+                  onChange={(e) => {
+                    if (e.target.files) {
+                      handleLocalFilesUpload(e.target.files)
+                    }
+                  }}
+                  className="hidden"
+                />
+
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    if (!isUploadingImages && !isSubmitting) {
+                      fileInputRef.current?.click()
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (
+                      (e.key === "Enter" || e.key === " ") &&
+                      !isUploadingImages &&
+                      !isSubmitting
+                    ) {
+                      e.preventDefault()
+                      fileInputRef.current?.click()
+                    }
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault()
+                    if (!isUploadingImages) setIsDragging(true)
+                  }}
+                  onDragLeave={(e) => {
+                    e.preventDefault()
+                    setIsDragging(false)
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    setIsDragging(false)
+                    if (!isUploadingImages && e.dataTransfer.files?.length) {
+                      handleLocalFilesUpload(e.dataTransfer.files)
+                    }
+                  }}
+                  className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-5 text-center transition-all cursor-pointer ${
+                    isDragging
+                      ? "border-[#E55067] bg-[#FFE4E8]/50 scale-[1.01]"
+                      : isUploadingImages
+                        ? "border-slate-300 bg-slate-50 cursor-wait opacity-80"
+                        : "border-[#1E293B]/45 bg-[#FAF8F5] hover:border-[#E55067] hover:bg-[#FFF5F7]"
+                  }`}
+                >
+                  {isUploadingImages ? (
+                    <div className="flex flex-col items-center gap-2">
+                      <svg
+                        className="size-6 animate-spin text-[#E55067]"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                      >
+                        <circle
+                          className="opacity-25"
+                          cx="12"
+                          cy="12"
+                          r="10"
+                          stroke="currentColor"
+                          strokeWidth="4"
+                        />
+                        <path
+                          className="opacity-75"
+                          fill="currentColor"
+                          d="M4 12a8 8 0 018-8v8H4z"
+                        />
+                      </svg>
+                      <span className="text-xs font-black text-[#1E293B]">
+                        {uploadProgressText || "Đang nén WebP & tải lên..."}
+                      </span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="mb-1.5 flex size-10 items-center justify-center rounded-xl border border-[#1E293B] bg-white text-lg shadow-[1.5px_1.5px_0px_#1E293B]">
+                        📸
+                      </div>
+                      <p className="text-xs sm:text-sm font-black text-[#1E293B]">
+                        Nhấp để chọn nhiều ảnh hoặc kéo thả vào đây
+                      </p>
+                      <p className="mt-0.5 text-[11px] font-medium text-slate-500">
+                        Hỗ trợ JPG, PNG, WebP • Tự động nén thành WebP siêu nhẹ trước khi lưu
+                      </p>
+                    </>
+                  )}
+                </div>
+
+                {uploadErrorMsg && (
+                  <div className="mt-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
+                    ⚠️ {uploadErrorMsg}
+                  </div>
+                )}
+              </div>
+
+              {/* Uploaded / Gallery Thumbnails Grid */}
+              {galleryItems.length > 0 && (
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs font-bold text-slate-700">
+                      Danh sách ảnh đã thêm (nhấp vào ảnh để đặt làm Ảnh bìa chính):
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                    {galleryItems.map((item, idx) => {
+                      const isCover = coverImage === item.url
+                      return (
+                        <div
+                          key={item.url}
+                          onClick={() => {
+                            setCoverImage(item.url)
+                            setImageError(false)
+                          }}
+                          className={`group relative aspect-[4/3] overflow-hidden rounded-xl border-2 transition-all cursor-pointer ${
+                            isCover
+                              ? "border-[#E55067] ring-2 ring-[#E55067]/30 shadow-[2px_2px_0px_#E55067]"
+                              : "border-[#1E293B] shadow-[1.5px_1.5px_0px_#1E293B] hover:-translate-y-0.5"
+                          }`}
+                        >
+                          <img
+                            src={item.url}
+                            alt={item.label || `Ảnh ${idx + 1}`}
+                            className="h-full w-full object-cover"
+                          />
+
+                          {/* Remove button */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              handleRemoveGalleryItem(item.url)
+                            }}
+                            title="Xóa ảnh khỏi bài viết"
+                            className="absolute top-1.5 right-1.5 flex size-6 items-center justify-center rounded-full border border-[#1E293B] bg-white/95 text-[11px] font-black text-[#1E293B] shadow-[1px_1px_0px_#1E293B] hover:bg-rose-500 hover:text-white transition-colors cursor-pointer"
+                          >
+                            ✕
+                          </button>
+
+                          {/* Bottom metadata / Cover selector badge */}
+                          <div className="absolute inset-x-1.5 bottom-1.5 flex items-center justify-between gap-1">
+                            {isCover ? (
+                              <span className="rounded-md border border-[#1E293B] bg-[#E55067] px-1.5 py-0.5 text-[10px] font-black text-white shadow-[1px_1px_0px_#1E293B]">
+                                ★ Ảnh bìa chính
+                              </span>
+                            ) : (
+                              <span className="rounded-md border border-[#1E293B]/60 bg-white/90 px-1.5 py-0.5 text-[10px] font-bold text-[#1E293B] opacity-90 group-hover:opacity-100">
+                                Chọn làm bìa
+                              </span>
+                            )}
+
+                            {item.sizeKB && (
+                              <span className="rounded-md bg-black/70 px-1.5 py-0.5 text-[9px] font-bold text-white backdrop-blur-xs">
+                                WebP {item.sizeKB}KB
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label
                   htmlFor="article-cover"
@@ -472,17 +816,29 @@ export default function CreatePlaceArticleModal({
                   Đường dẫn ảnh bìa (URL){" "}
                   <span className="text-[#E55067]">*</span>
                 </label>
-                <input
-                  id="article-cover"
-                  type="text"
-                  value={coverImage}
-                  onChange={(e) => {
-                    setCoverImage(e.target.value)
-                    setImageError(false)
-                  }}
-                  placeholder="https://images.unsplash.com/... hoặc chọn nhanh ảnh quán bên dưới"
-                  className="w-full rounded-xl border border-[#1E293B] bg-[#FAF8F5] px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-[#1E293B] shadow-[1.5px_1.5px_0px_#1E293B] placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#E55067]"
-                />
+                <div className="flex gap-2">
+                  <input
+                    id="article-cover"
+                    type="text"
+                    value={coverImage}
+                    onChange={(e) => {
+                      setCoverImage(e.target.value)
+                      setImageError(false)
+                    }}
+                    placeholder="https://images.unsplash.com/... hoặc tải ảnh từ máy ở trên"
+                    className="min-w-0 flex-1 rounded-xl border border-[#1E293B] bg-[#FAF8F5] px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-[#1E293B] shadow-[1.5px_1.5px_0px_#1E293B] placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#E55067]"
+                  />
+                  {coverImage.trim() &&
+                    !galleryItems.some((item) => item.url === coverImage.trim()) && (
+                      <button
+                        type="button"
+                        onClick={handleAddCurrentUrlToGallery}
+                        className="shrink-0 rounded-xl border border-[#1E293B] bg-[#FFF5EF] px-3 py-2 text-xs font-black text-[#1E293B] shadow-[1.5px_1.5px_0px_#1E293B] hover:bg-[#FFE4E8] transition-all cursor-pointer"
+                      >
+                        + Vào Album
+                      </button>
+                    )}
+                </div>
               </div>
 
               {/* Quick Select from place images */}
@@ -739,14 +1095,14 @@ export default function CreatePlaceArticleModal({
             <button
               type="button"
               onClick={onClose}
-              disabled={isSubmitting}
+              disabled={isSubmitting || isUploadingImages}
               className="w-full sm:w-auto rounded-xl border border-[#1E293B] bg-white px-5 py-2.5 text-xs sm:text-sm font-black text-[#1E293B] shadow-[1.5px_1.5px_0px_#1E293B] hover:bg-slate-100 active:translate-y-0.5 transition-all disabled:opacity-50 cursor-pointer"
             >
               Hủy bỏ
             </button>
             <button
               type="submit"
-              disabled={isSubmitting || !user}
+              disabled={isSubmitting || isUploadingImages || !user}
               className="w-full sm:w-auto flex items-center justify-center gap-2 rounded-xl border border-[#1E293B] bg-[#E55067] px-6 py-2.5 text-xs sm:text-sm font-black text-white shadow-[2px_2px_0px_#1E293B] hover:shadow-[3px_3px_0px_#1E293B] hover:-translate-x-0.5 hover:-translate-y-0.5 active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isSubmitting ? (

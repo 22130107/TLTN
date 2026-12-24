@@ -1,41 +1,8 @@
 "use client"
 
-// Dữ liệu trải nghiệm mẫu cho người dùng khách hoặc tài khoản mới
-
-// State dữ liệu đánh giá & lịch hẹn từ Supabase
-
-// Settings form states
-
-// Search filter trong danh sách yêu thích
-// Lọc lịch hẹn
-
-// Hỗ trợ mở trực tiếp tab từ query param (ví dụ: /profile?tab=favorites)
-
-// Fetch dữ liệu người dùng khi đã đăng nhập
-
-// 1. Lấy đánh giá của user
-
-// 2. Lấy lịch hẹn của user
-
-// Đồng bộ thông tin vào Settings tab
-
-// Dữ liệu hiển thị kết hợp từ FavoritesContext và Supabase
-
-// Xóa khỏi danh sách yêu thích trực tiếp qua FavoritesContext
-
-// Định vị GPS trong tab cài đặt
-
-// Lưu cài đặt hồ sơ trong tab Settings
-
-// Tính toán điểm thưởng & thành tích
-
-// Lọc favorites theo ô tìm kiếm
-
-// Lọc schedules theo tab trạng thái
-/* ========================================================= */ /* CỘT 1: Navigation Menu Điều Hướng Tab (Bo nhẹ, bóng tương phản gọn) */ /* ========================================================= */ /* Cute Sticker Banner Minkura */ /* ========================================================= */ /* NỘI DUNG CHÍNH: Thay đổi linh hoạt theo activeTab         */ /* ========================================================= */ /* TAB 1: TRANG CÁ NHÂN (TỔNG QUAN) */ /* Cột trái: Thông tin cá nhân & 3 Thẻ thống kê */ /* 3 Thẻ thống kê */ /* Cột giữa: Địa điểm yêu thích gần đây & Đánh giá gần đây */ /* Yêu thích thu nhỏ */ /* Đánh giá thu nhỏ */ /* Cột phải: Thành tích & Phím tắt Lịch trình */ /* TAB 2: TOÀN BỘ DANH SÁCH YÊU THÍCH */ /* Grid các quán yêu thích */ /* TAB 3: TOÀN BỘ ĐÁNH GIÁ CỦA TÔI */ /* TAB 4: TOÀN BỘ LỊCH HẸN CỦA TÔI */ /* TAB 5: CÀI ĐẶT HỒ SƠ TẠI CHỖ */ /* Tên hiển thị */ /* Email (Readonly) */ /* Số điện thoại */ /* Vị trí địa lý + Nút GPS */ /* Tiểu sử */
-
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useRef } from "react"
 import Link from "next/link"
+import { useSearchParams } from "next/navigation"
 import { useAuth } from "@/contexts/AuthContext"
 import { useFavorites } from "@/contexts/FavoritesContext"
 import { supabase } from "@/lib/supabase/client"
@@ -44,8 +11,9 @@ import type { Article } from "@/types/article"
 import {
   requestCurrentPosition,
   reverseGeocodeOsm,
-  saveUserLocation,
 } from "@/utils/geolocation"
+import { toggleScheduleStatusInDb } from "@/services/scheduleClientService"
+import { getUserItineraries } from "@/services/itineraryClientService"
 import type { Database } from "@/lib/supabase/types"
 
 type PlaceRow = Database["public"]["Tables"]["places"]["Row"]
@@ -82,6 +50,7 @@ interface ScheduleWithPlace {
   id: string
   user_id?: string | null
   place_id: string
+  itinerary_id?: string | null
   scheduled_date: string
   time_slot: string
   party_size: number
@@ -93,104 +62,13 @@ interface ScheduleWithPlace {
 interface ProfileDashboardProps {
   onOpenEditModal: () => void
 }
-const DEMO_FAVORITES: FavoriteItem[] = [
-  {
-    id: "demo-fav-1",
-    place: {
-      id: "sakura-restaurant",
-      name: "Sakura Japanese Restaurant",
-      image: "/img/sakura-restaurant.jpg",
-      rating: 4.8,
-      district: "Quận 1, TP. Hồ Chí Minh",
-      badge: "Nhà hàng Nhật",
-      address: "15 Lê Thánh Tôn, Bến Nghé, Quận 1",
-    } as PlaceRow,
-  },
-  {
-    id: "demo-fav-2",
-    place: {
-      id: "riverside-garden",
-      name: "Riverside Garden",
-      image: "/img/riverside-garden.jpg",
-      rating: 4.6,
-      district: "Bình Thạnh, TP. Hồ Chí Minh",
-      badge: "View đẹp",
-      address: "Khu Bờ Sông Thanh Đa, P.27, Bình Thạnh",
-    } as PlaceRow,
-  },
-  {
-    id: "demo-fav-3",
-    place: {
-      id: "luna-cafe",
-      name: "Luna Cafe & Bistro",
-      image: "/img/luna-cafe.jpg",
-      rating: 5.0,
-      district: "Quận 1, TP. Hồ Chí Minh",
-      badge: "Cà phê & Bánh",
-      address: "88 Hai Bà Trưng, Bến Nghé, Quận 1",
-    } as PlaceRow,
-  },
-  {
-    id: "demo-fav-4",
-    place: {
-      id: "bui-vien",
-      name: "Phố Ẩm Thực Bùi Viện",
-      image: "/img/bui-vien.jpg",
-      rating: 4.5,
-      district: "Quận 1, TP. Hồ Chí Minh",
-      badge: "Đường phố",
-      address: "Đường Bùi Viện, Phạm Ngũ Lão, Quận 1",
-    } as PlaceRow,
-  },
-]
-
-const DEMO_SCHEDULES: ScheduleWithPlace[] = [
-  {
-    id: "demo-sch-1",
-    user_id: "demo",
-    place_id: "sakura-restaurant",
-    scheduled_date: "2026-11-20",
-    time_slot: "18:30 - 20:00",
-    party_size: 4,
-    status: "confirmed",
-    notes:
-      "Bữa tối họp mặt bạn bè cuối tuần, thưởng thức set sushi cá hồi đặc biệt.",
-    places: {
-      id: "sakura-restaurant",
-      name: "Sakura Japanese Restaurant",
-      image: "/img/sakura-restaurant.jpg",
-      address: "15 Lê Thánh Tôn, Bến Nghé, Quận 1",
-      district: "Quận 1",
-      badge: "Nhà hàng Nhật",
-    } as PlaceRow,
-  },
-  {
-    id: "demo-sch-2",
-    user_id: "demo",
-    place_id: "riverside-garden",
-    scheduled_date: "2026-11-10",
-    time_slot: "17:30 - 19:30",
-    party_size: 2,
-    status: "completed",
-    notes:
-      "Ngắm hoàng hôn ven sông Thanh Đa và thưởng thức tôm càng nướng mọi.",
-    places: {
-      id: "riverside-garden",
-      name: "Riverside Garden",
-      image: "/img/riverside-garden.jpg",
-      address: "Khu Bờ Sông Thanh Đa, P.27, Bình Thạnh",
-      district: "Bình Thạnh",
-      badge: "View đẹp",
-    } as PlaceRow,
-  },
-]
 
 export default function ProfileDashboard({
   onOpenEditModal,
 }: ProfileDashboardProps) {
   const { user, profile, updateProfile } = useAuth()
   const { favorites, removeFavorite } = useFavorites()
-  const [activeTab, setActiveTab] =
+  const [activeTab, setTab] =
     useState<"profile" | "favorites" | "reviews" | "schedules" | "settings">(
       "profile",
     )
@@ -200,119 +78,92 @@ export default function ProfileDashboard({
   const [feedFilterType, setFeedFilterType] = useState<
     "all" | "articles" | "reviews"
   >("all")
-  const [isLoading, setIsLoading] = useState(false)
+  const [isLoading, setIsLoading] = useState(true)
+  const [dataError, setDataError] = useState("")
+  const [pendingVisit, setPendingVisit] = useState("")
+  const [tourNames, setTourNames] = useState<Record<string, string>>({})
+  const [selectedTour, setSelectedTour] = useState("")
+  const version = useRef(0)
   const [settingsName, setSettingsName] = useState("")
   const [settingsBio, setSettingsBio] = useState("")
   const [settingsPhone, setSettingsPhone] = useState("")
   const [settingsLocation, setSettingsLocation] = useState("")
+  const [settingsLat, setSettingsLat] = useState<number | null>(null)
+  const [settingsLng, setSettingsLng] = useState<number | null>(null)
   const [isLocatingGPS, setIsLocatingGPS] = useState(false)
   const [isSavingSettings, setIsSavingSettings] = useState(false)
   const [settingsFeedback, setSettingsFeedback] = useState("")
   const [favSearchQuery, setFavSearchQuery] = useState("")
   const [scheduleFilterStatus, setScheduleFilterStatus] =
     useState<"all" | "upcoming" | "completed">("all")
+  function setActiveTab(tab: typeof activeTab) {
+    const url = new URL(window.location.href)
+    url.searchParams.set("tab", tab)
+    window.history.pushState(null, "", url)
+    setTab(tab)
+  }
+
+  const tab = useSearchParams().get("tab")
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search)
-      const tabParam = params.get("tab")
-      if (
-        tabParam === "favorites" ||
-        tabParam === "reviews" ||
-        tabParam === "schedules" ||
-        tabParam === "settings" ||
-        tabParam === "profile"
-      ) {
-        setActiveTab(tabParam)
-      }
-    }
-  }, [])
+    setTab(tab === "favorites" || tab === "reviews" || tab === "schedules" || tab === "settings" ? tab : "profile")
+  }, [tab])
+
+  const userId = user?.id
   const fetchDashboardData = useCallback(async () => {
+    if (!userId) return
+    const token = ++version.current
+    setIsLoading(true)
+    setDataError("")
     try {
-      setIsLoading(true)
-      if (user) {
-        // 1. Fetch user articles from Supabase DB & local cache
-        const arts = await getUserArticles(
-          user.id,
-          profile?.display_name || undefined,
-        )
-        setArticlesList(arts)
-
-        // 2. Fetch user reviews from Supabase DB
-        const authorMatch = profile?.display_name || user.email || ""
-        const { data: revs } = await supabase
-          .from("reviews")
-          .select("*, places(*)")
-          .or(`user_id.eq.${user.id},author_name.eq."${authorMatch}"`)
-          .order("created_at", { ascending: false })
-
-        if (revs) {
-          setReviewsList(
-            revs.map((r: any) => ({
-              ...r,
-              place: r.places as PlaceRow,
-            })),
-          )
-        }
-
-        // 3. Fetch user schedules from Supabase DB
-        const { data: schs } = await supabase
-          .from("schedules")
-          .select("*, places(*)")
-          .eq("user_id", user.id)
-          .order("scheduled_date", { ascending: false })
-
-        if (schs) {
-          setSchedulesList(
-            schs.map((s: any) => ({
-              ...s,
-              places: s.places as PlaceRow,
-            })),
-          )
-        }
-      } else {
-        // Guest user: fetch real public articles & reviews directly from Supabase DB
-        const arts = await getUserArticles()
-        setArticlesList(arts)
-
-        const { data: revs } = await supabase
-          .from("reviews")
-          .select("*, places(*)")
-          .order("created_at", { ascending: false })
-          .limit(6)
-
-        if (revs) {
-          setReviewsList(
-            revs.map((r: any) => ({
-              ...r,
-              place: r.places as PlaceRow,
-            })),
-          )
-        }
-
-        setSchedulesList([])
+      const [articles, reviews, schedules, tours] = await Promise.all([
+        getUserArticles(userId),
+        supabase.from("reviews").select("*, places(*)").eq("user_id", userId).order("created_at", { ascending: false }),
+        supabase.from("schedules").select("*, places(*)").eq("user_id", userId).order("scheduled_date").order("time_slot"),
+        getUserItineraries(userId).catch(() => null),
+      ])
+      if (token !== version.current) return
+      setArticlesList(articles)
+      if (reviews.data) {
+        const rows = reviews.data as unknown as (ReviewRow & { places: PlaceRow | null })[]
+        setReviewsList(rows.map(row => ({ ...row, place: row.places })))
       }
-    } catch (err) {
-      console.error("[ProfileDashboard] fetch error:", err)
+      if (schedules.data) setSchedulesList(schedules.data as unknown as ScheduleWithPlace[])
+      if (tours) setTourNames(Object.fromEntries(tours.map(tour => [tour.id, tour.title])))
+      if (!tours || reviews.error || schedules.error) setDataError("Một số dữ liệu chưa tải được.")
+    } catch {
+      if (token === version.current) setDataError("Không thể tải hoạt động cá nhân.")
     } finally {
-      setIsLoading(false)
+      if (token === version.current) setIsLoading(false)
     }
-  }, [user, profile?.display_name])
+  }, [userId])
 
   useEffect(() => {
-    fetchDashboardData()
+    void fetchDashboardData()
+    return () => { version.current++ }
   }, [fetchDashboardData])
+
+  async function toggleVisit(sch: ScheduleWithPlace) {
+    setPendingVisit(sch.id)
+    const result = await toggleScheduleStatusInDb(sch.id, sch.status)
+    if (result.success) {
+      setSchedulesList(list => list.map(item => item.id === sch.id ? { ...item, status: result.newStatus } : item))
+      setDataError("")
+    } else setDataError("Chưa lưu được trạng thái điểm hẹn.")
+    setPendingVisit("")
+  }
+
   useEffect(() => {
     if (profile) {
       setSettingsName(profile.display_name || "")
       setSettingsBio(profile.bio || "")
       setSettingsPhone(profile.phone || "")
-      setSettingsLocation(profile.location_name || "TP. Hồ Chí Minh")
+      setSettingsLocation(profile.location_name || "")
+      setSettingsLat(profile.latitude ? Number(profile.latitude) : null)
+      setSettingsLng(profile.longitude ? Number(profile.longitude) : null)
     }
   }, [profile])
-  const isUsingDemoSchedules = user ? schedulesList.length === 0 : true
-
   const displayFavorites = favorites
-  const displaySchedules = isUsingDemoSchedules ? DEMO_SCHEDULES : schedulesList
+  const displaySchedules = schedulesList
   const handleRemoveFavorite = async (favIdOrPlaceId: string) => {
     await removeFavorite(favIdOrPlaceId)
   }
@@ -325,22 +176,20 @@ export default function ProfileDashboard({
         pos.coords.longitude,
       )
       setSettingsLocation(geo.addressName)
-      saveUserLocation({
-        lat: pos.coords.latitude,
-        lng: pos.coords.longitude,
-        accuracy: pos.coords.accuracy,
-        addressName: geo.addressName,
-        city: geo.city,
-        isGPS: true,
-      })
+      setSettingsLat(pos.coords.latitude)
+      setSettingsLng(pos.coords.longitude)
     } catch {
-      setSettingsLocation("TP. Hồ Chí Minh")
+      setSettingsFeedback("Lỗi: Không lấy được vị trí. Bạn có thể nhập địa chỉ thủ công.")
     } finally {
       setIsLocatingGPS(false)
     }
   }
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!settingsName.trim()) {
+      setSettingsFeedback("Lỗi: Hãy nhập tên hiển thị.")
+      return
+    }
     setIsSavingSettings(true)
     setSettingsFeedback("")
 
@@ -348,7 +197,9 @@ export default function ProfileDashboard({
       display_name: settingsName.trim(),
       bio: settingsBio.trim(),
       phone: settingsPhone.trim(),
-      location_name: settingsLocation.trim(),
+      ...(settingsLocation.trim() !== (profile?.location_name || "") ||
+        settingsLat !== (profile?.latitude ?? null) || settingsLng !== (profile?.longitude ?? null)
+        ? { location_name: settingsLocation.trim(), latitude: settingsLat, longitude: settingsLng } : {}),
     })
 
     if (error) {
@@ -391,22 +242,65 @@ export default function ProfileDashboard({
 
   const achievementsList = [
     {
-      level: "CẤP 3",
-      title: "Foodie Chính hiệu",
-      desc: `Đã lưu ${totalFavorites} quán ăn`,
-      tagBg: "bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]",
+      level:
+        totalFavorites >= 10
+          ? "CẤP 3"
+          : totalFavorites >= 3
+            ? "CẤP 2"
+            : totalFavorites >= 1
+              ? "CẤP 1"
+              : "TẬP SỰ",
+      title:
+        totalFavorites >= 10
+          ? "Thực Thần Tinh Hoa"
+          : totalFavorites >= 3
+            ? "Foodie Sành Sỏi"
+            : totalFavorites >= 1
+              ? "Người Khởi Đầu"
+              : "Thực Khách Mới",
+      desc:
+        totalFavorites > 0
+          ? `Đã lưu ${totalFavorites} quán ăn`
+          : "Chưa lưu quán ăn nào",
+      tagBg:
+        totalFavorites >= 1
+          ? "bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]"
+          : "bg-[#F1F5F9] text-[#475569] border-[#CBD5E1]",
     },
     {
-      level: "CẤP 2",
-      title: "Cây Bút Ẩm Thực",
-      desc: `Đã đóng góp ${totalArticles} bài viết & ${totalReviews} đánh giá`,
-      tagBg: "bg-[#E0F2FE] text-[#0369A1] border-[#BAE6FD]",
+      level:
+        totalFeed >= 5
+          ? "CẤP 3"
+          : totalFeed >= 1
+            ? "CẤP 2"
+            : "TẬP SỰ",
+      title: totalFeed >= 1 ? "Cây Bút Ẩm Thực" : "Người Đọc Tích Cực",
+      desc:
+        totalFeed > 0
+          ? `Đã đóng góp ${totalArticles} bài viết & ${totalReviews} đánh giá`
+          : "Chưa có bài viết & đánh giá nào",
+      tagBg:
+        totalFeed >= 1
+          ? "bg-[#E0F2FE] text-[#0369A1] border-[#BAE6FD]"
+          : "bg-[#F1F5F9] text-[#475569] border-[#CBD5E1]",
     },
     {
-      level: "ĐẶC SẮC",
-      title: "Trải Nghiệm Đa Dạng",
-      desc: "Tích cực khám phá và kết nối ẩm thực",
-      tagBg: "bg-[#FFE4E8] text-[#E55067] border-[#F8B4C0]",
+      level:
+        totalFavorites + totalFeed + totalSchedules > 0
+          ? "ĐẶC SẮC"
+          : "TẬP SỰ",
+      title:
+        totalFavorites + totalFeed + totalSchedules > 0
+          ? "Trải Nghiệm Đa Dạng"
+          : "Hành Trình Mới",
+      desc:
+        totalFavorites + totalFeed + totalSchedules > 0
+          ? "Tích cực khám phá và kết nối ẩm thực"
+          : "Bắt đầu khám phá và lưu những quán ăn bạn thích",
+      tagBg:
+        totalFavorites + totalFeed + totalSchedules > 0
+          ? "bg-[#FFE4E8] text-[#E55067] border-[#F8B4C0]"
+          : "bg-[#F1F5F9] text-[#475569] border-[#CBD5E1]",
     },
   ]
   const filteredFavorites = displayFavorites.filter((f) => {
@@ -419,6 +313,7 @@ export default function ProfileDashboard({
     )
   })
   const filteredSchedules = displaySchedules.filter((s) => {
+    if (selectedTour && (s.itinerary_id || "single") !== selectedTour) return false
     if (scheduleFilterStatus === "all") return true
     if (scheduleFilterStatus === "upcoming") {
       return s.status === "confirmed" || s.status === "pending"
@@ -553,7 +448,8 @@ export default function ProfileDashboard({
         {}
         {}
         <div className="min-w-0 flex-1">
-          {}
+          {isLoading && <p role="status" className="mb-3 text-sm font-semibold">Đang tải hoạt động…</p>}
+          {dataError && <p role="alert" className="mb-3 rounded-xl bg-rose-100 p-3 text-sm text-rose-900">{dataError} <button className="underline" onClick={fetchDashboardData}>Tải lại</button></p>}
           {activeTab === "profile" && (
             <div className="grid grid-cols-1 gap-4.5 lg:grid-cols-2 2xl:grid-cols-12">
               {}
@@ -580,7 +476,7 @@ export default function ProfileDashboard({
                       <span className="font-semibold text-[#1E293B] text-right">
                         {profile?.display_name ||
                           user?.email?.split("@")[0] ||
-                          "Trịnh Hữu Huynh"}
+                          "Thực khách HYUN"}
                       </span>
                     </div>
 
@@ -589,9 +485,7 @@ export default function ProfileDashboard({
                         Email
                       </span>
                       <span className="font-medium text-[#334155] text-right truncate max-w-[65%]">
-                        {user?.email ||
-                          profile?.email ||
-                          "huynhcuboy0123@gmail.com"}
+                        {user?.email || profile?.email || "Chưa cập nhật"}
                       </span>
                     </div>
 
@@ -600,7 +494,7 @@ export default function ProfileDashboard({
                         Số điện thoại
                       </span>
                       <span className="font-medium text-[#334155] text-right">
-                        {profile?.phone || "0799 013 785"}
+                        {profile?.phone || "Chưa cập nhật"}
                       </span>
                     </div>
 
@@ -609,7 +503,7 @@ export default function ProfileDashboard({
                         Vị trí
                       </span>
                       <span className="font-semibold text-[#1E293B] text-right truncate max-w-[65%]">
-                        {profile?.location_name || "TP. Hồ Chí Minh"}
+                        {profile?.location_name || "Chưa cập nhật"}
                       </span>
                     </div>
 
@@ -628,7 +522,7 @@ export default function ProfileDashboard({
                       </span>
                       <span className="font-medium text-[#334155] text-right leading-relaxed max-w-[68%]">
                         {profile?.bio ||
-                          "Tín đồ ẩm thực, thích khám phá các quán ăn ngon và chia sẻ trải nghiệm."}
+                          "Chưa thêm tiểu sử"}
                       </span>
                     </div>
                   </div>
@@ -835,7 +729,7 @@ export default function ProfileDashboard({
                                 {rev.place?.name || "Quán ăn ngon"}
                               </Link>
                               <span className="text-amber-700 text-xs font-bold shrink-0">
-                                {rev.rating}.0 ★
+                                {Number(rev.rating).toFixed(1)} ★
                               </span>
                             </div>
                             <p className="mt-1 text-xs text-[#64748B] font-normal line-clamp-2">
@@ -1014,7 +908,7 @@ export default function ProfileDashboard({
                             Xem chi tiết
                           </Link>
                           <Link
-                            href="/schedule"
+                            href={`/schedule?place=${encodeURIComponent(place.id)}`}
                             className="flex-1 rounded-lg border border-[#1E293B] bg-[#E55067] hover:bg-[#d64058] py-1.5 text-center text-xs font-bold text-white shadow-[1px_1px_0px_#1E293B] transition-colors"
                           >
                             Lên lịch hẹn
@@ -1213,7 +1107,7 @@ export default function ProfileDashboard({
                               </p>
                               <div className="mt-1 flex items-center gap-1.5">
                                 <span className="rounded-md bg-[#FEF3C7] border border-[#1E293B] px-1.5 py-0.2 text-[10px] font-bold text-[#92400E]">
-                                  {rev.rating}.0 / 5.0
+                                  {Number(rev.rating).toFixed(1)} / 5.0
                                 </span>
                                 <span className="text-amber-700 text-xs font-bold">
                                   {"★".repeat(Math.round(rev.rating || 5))}
@@ -1232,14 +1126,11 @@ export default function ProfileDashboard({
                         </div>
 
                         <div className="mt-2.5 flex items-center justify-between text-xs">
-                          <span className="text-[#15803D] font-medium">
-                            Đã xác thực thực khách từ DB
-                          </span>
                           <Link
-                            href={`/places/${rev.place_id}`}
+                            href={`/places/${rev.place_id}#danh-gia`}
                             className="font-bold text-[#E55067] hover:underline"
                           >
-                            Xem chi tiết quán ăn →
+                            Xem và chỉnh sửa đánh giá →
                           </Link>
                         </div>
                       </div>
@@ -1313,6 +1204,15 @@ export default function ProfileDashboard({
                 </div>
               </div>
 
+              <label className="mb-3 flex flex-wrap items-center gap-2 text-sm font-semibold">
+                Lịch trình
+                <select className="max-w-full rounded-lg border border-slate-800 bg-white p-2" value={selectedTour}
+                  onChange={e => setSelectedTour(e.target.value)}>
+                  <option value="">Tất cả lịch trình</option>
+                  <option value="single">Lịch hẹn lẻ</option>
+                  {Object.entries(tourNames).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                </select>
+              </label>
               {filteredSchedules.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[#1E293B] p-8 text-center bg-[#FAF6F1]/30 shadow-[1px_1px_0px_#1E293B]">
                   <h4 className="text-sm font-bold text-[#1E293B]">
@@ -1347,7 +1247,7 @@ export default function ProfileDashboard({
                                   : "bg-neutral-100 text-neutral-600"
                               }`}
                             >
-                              {isUpcoming ? "Sắp tới" : "Đã ghé qua"}
+                              {isUpcoming ? "Sắp tới" : sch.status === "completed" ? "Đã ghé qua" : "Đã hủy"}
                             </span>
                             <span className="text-xs font-semibold text-[#64748B]">
                               {sch.time_slot} • {sch.scheduled_date}
@@ -1379,6 +1279,15 @@ export default function ProfileDashboard({
                             </div>
                           </div>
 
+                          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold">{sch.itinerary_id ? tourNames[sch.itinerary_id] || "Lịch trình" : "Lịch hẹn lẻ"}</span>
+                            {(isUpcoming || sch.status === "completed") && (
+                              <button type="button" disabled={!!pendingVisit} onClick={() => toggleVisit(sch)}
+                                className="rounded-lg border border-slate-800 bg-amber-100 px-3 py-1.5 font-bold disabled:opacity-50">
+                                {pendingVisit === sch.id ? "Đang lưu…" : isUpcoming ? "Đánh dấu đã ghé" : "Hoàn tác đã ghé"}
+                              </button>
+                            )}
+                          </div>
                           {sch.notes && (
                             <div className="mt-2.5 rounded-lg bg-[#FAF6F1]/60 border border-[#1E293B] p-2.5 text-xs text-[#475569]">
                               Ghi chú: {sch.notes}
@@ -1388,7 +1297,7 @@ export default function ProfileDashboard({
 
                         <div className="mt-3 pt-2.5 border-t border-[#1E293B] flex items-center justify-between">
                           <Link
-                            href="/schedule"
+                            href={`/schedule?point=${encodeURIComponent(sch.id)}`}
                             className="text-xs font-bold text-[#E55067] hover:underline"
                           >
                             Xem trên bản đồ →
@@ -1425,7 +1334,7 @@ export default function ProfileDashboard({
               </div>
 
               {settingsFeedback && (
-                <div className="mb-4 rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-xs font-bold text-emerald-900 shadow-[1px_1px_0px_#1E293B]">
+                <div role="status" className={`mb-4 rounded-lg border p-3 text-xs font-bold ${settingsFeedback.startsWith("Lỗi") ? "bg-red-50 text-red-800" : "bg-emerald-50 text-emerald-900"}`}>
                   {settingsFeedback}
                 </div>
               )}
@@ -1441,6 +1350,7 @@ export default function ProfileDashboard({
                   </label>
                   <input
                     type="text"
+                    maxLength={80}
                     value={settingsName}
                     onChange={(e) => setSettingsName(e.target.value)}
                     required
@@ -1456,7 +1366,7 @@ export default function ProfileDashboard({
                   <input
                     type="text"
                     disabled
-                    value={user?.email || "huynhcuboy0123@gmail.com"}
+                    value={user?.email || ""}
                     className="w-full rounded-lg border border-[#D8C7B5] bg-neutral-100 px-3 py-2 text-xs font-medium text-slate-500 cursor-not-allowed"
                   />
                 </div>
@@ -1470,7 +1380,7 @@ export default function ProfileDashboard({
                     type="tel"
                     value={settingsPhone}
                     onChange={(e) => setSettingsPhone(e.target.value)}
-                    placeholder="Ví dụ: 0799 013 785"
+                    placeholder="Ví dụ: 0901 234 567"
                     className="w-full rounded-lg border border-[#1E293B] bg-white px-3 py-2 text-xs sm:text-sm font-semibold text-[#1E293B] shadow-[1px_1px_0px_#1E293B] focus:border-[#E55067] focus:outline-none"
                   />
                 </div>
@@ -1484,7 +1394,8 @@ export default function ProfileDashboard({
                     <input
                       type="text"
                       value={settingsLocation}
-                      onChange={(e) => setSettingsLocation(e.target.value)}
+                      disabled={isLocatingGPS}
+                      onChange={(e) => { setSettingsLocation(e.target.value); setSettingsLat(null); setSettingsLng(null) }}
                       placeholder="Ví dụ: TP. Hồ Chí Minh"
                       className="flex-1 rounded-lg border border-[#1E293B] bg-white px-3 py-2 text-xs sm:text-sm font-semibold text-[#1E293B] shadow-[1px_1px_0px_#1E293B] focus:border-[#E55067] focus:outline-none"
                     />
@@ -1508,6 +1419,7 @@ export default function ProfileDashboard({
                   </label>
                   <textarea
                     rows={3}
+                    maxLength={500}
                     value={settingsBio}
                     onChange={(e) => setSettingsBio(e.target.value)}
                     placeholder="Giới thiệu đôi nét về sở thích ẩm thực của bạn..."
@@ -1518,7 +1430,7 @@ export default function ProfileDashboard({
                 <div className="pt-2">
                   <button
                     type="submit"
-                    disabled={isSavingSettings}
+                    disabled={isSavingSettings || isLocatingGPS}
                     className="rounded-lg border border-[#1E293B] bg-[#E55067] hover:bg-[#d64058] px-5 py-2 text-xs sm:text-sm font-bold text-white shadow-[1.5px_1.5px_0px_#1E293B] transition-colors disabled:opacity-50 cursor-pointer"
                   >
                     {isSavingSettings

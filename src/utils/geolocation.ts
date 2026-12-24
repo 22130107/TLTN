@@ -106,7 +106,7 @@ export function getDistrictCoordinates(
   districtOrAddress?: string | null,
 ): { lat: number; lng: number } {
   if (!districtOrAddress) return { lat: 10.7769, lng: 106.7009 }
-  const lower = districtOrAddress.toLowerCase()
+  const lower = districtOrAddress.toLowerCase().replace(/\bq\.?\s*(\d+)\b/g, "quận $1")
   if (
     lower.includes("dĩ an") ||
     lower.includes("di an") ||
@@ -115,15 +115,43 @@ export function getDistrictCoordinates(
     return { lat: 10.9067, lng: 106.7722 }
   }
   if (
-    lower.includes("quận 1") ||
-    lower.includes("quan 1") ||
+    /qu[ậa]n 1\b/.test(lower) ||
     lower.includes("bến nghé") ||
+    lower.includes("bến thành") ||
     lower.includes("bùi viện")
   ) {
     return { lat: 10.7769, lng: 106.7009 }
   }
   if (lower.includes("quận 3") || lower.includes("quan 3")) {
     return { lat: 10.7828, lng: 106.6853 }
+  }
+  if (lower.includes("quận 4") || lower.includes("quan 4")) {
+    return { lat: 10.76, lng: 106.7042 }
+  }
+  if (lower.includes("quận 5") || lower.includes("quan 5") || lower.includes("chợ lớn")) {
+    return { lat: 10.754, lng: 106.666 }
+  }
+  if (lower.includes("quận 6") || lower.includes("quan 6") || lower.includes("hậu giang")) {
+    return { lat: 10.749, lng: 106.635 }
+  }
+  if (
+    lower.includes("quận 7") ||
+    lower.includes("quan 7") ||
+    lower.includes("phú mỹ hưng")
+  ) {
+    return { lat: 10.734, lng: 106.7218 }
+  }
+  if (lower.includes("quận 8") || lower.includes("quan 8")) {
+    return { lat: 10.724, lng: 106.6286 }
+  }
+  if (lower.includes("quận 10") || lower.includes("quan 10")) {
+    return { lat: 10.7716, lng: 106.6669 }
+  }
+  if (lower.includes("quận 11") || lower.includes("quan 11") || lower.includes("đầm sen")) {
+    return { lat: 10.763, lng: 106.65 }
+  }
+  if (lower.includes("quận 12") || lower.includes("quan 12")) {
+    return { lat: 10.8672, lng: 106.641 }
   }
   if (
     lower.includes("bình thạnh") ||
@@ -142,35 +170,49 @@ export function getDistrictCoordinates(
   if (
     lower.includes("quận 2") ||
     lower.includes("thảo điền") ||
-    lower.includes("thao dien")
+    lower.includes("thao dien") ||
+    lower.includes("thủ thiêm")
   ) {
     return { lat: 10.7872, lng: 106.7497 }
   }
   if (lower.includes("thủ đức") || lower.includes("thu duc")) {
     return { lat: 10.8494, lng: 106.7537 }
   }
-  if (
-    lower.includes("quận 7") ||
-    lower.includes("quan 7") ||
-    lower.includes("phú mỹ hưng")
-  ) {
-    return { lat: 10.734, lng: 106.7218 }
-  }
-  if (lower.includes("quận 10") || lower.includes("quan 10")) {
-    return { lat: 10.7716, lng: 106.6669 }
-  }
-  if (
-    lower.includes("quận 5") ||
-    lower.includes("quan 5") ||
-    lower.includes("chợ lớn")
-  ) {
-    return { lat: 10.754, lng: 106.666 }
-  }
   if (lower.includes("tân bình") || lower.includes("tan binh")) {
     return { lat: 10.8015, lng: 106.6557 }
   }
+  if (lower.includes("tân phú") || lower.includes("tan phu")) {
+    return { lat: 10.79, lng: 106.628 }
+  }
+  if (lower.includes("bình tân") || lower.includes("binh tan")) {
+    return { lat: 10.7652, lng: 106.6038 }
+  }
   if (lower.includes("gò vấp") || lower.includes("go vap")) {
     return { lat: 10.8388, lng: 106.6653 }
+  }
+  if (lower.includes("hóc môn") || lower.includes("hoc mon")) {
+    return { lat: 10.8845, lng: 106.592 }
+  }
+  if (lower.includes("bình chánh") || lower.includes("binh chanh")) {
+    return { lat: 10.6874, lng: 106.5939 }
+  }
+  if (lower.includes("nhà bè") || lower.includes("nha be")) {
+    return { lat: 10.6953, lng: 106.7324 }
+  }
+  if (lower.includes("củ chi") || lower.includes("cu chi")) {
+    return { lat: 11.0067, lng: 106.5132 }
+  }
+  if (lower.includes("cần giờ") || lower.includes("can gio")) {
+    return { lat: 10.4114, lng: 106.9546 }
+  }
+  if (lower.includes("biên hòa") || lower.includes("bien hoa") || lower.includes("đồng nai")) {
+    return { lat: 10.9574, lng: 106.8427 }
+  }
+  if (lower.includes("vũng tàu") || lower.includes("vung tau") || lower.includes("bà rịa")) {
+    return { lat: 10.346, lng: 107.0843 }
+  }
+  if (lower.includes("cần thơ") || lower.includes("can tho")) {
+    return { lat: 10.0452, lng: 105.7469 }
   }
   if (
     lower.includes("hà nội") ||
@@ -189,6 +231,38 @@ export function getDistrictCoordinates(
   }
 
   return { lat: 10.7769, lng: 106.7009 }
+}
+
+/**
+ * Tra cứu tọa độ trực tiếp từ chuỗi địa chỉ
+ */
+export async function forwardGeocodeOsm(
+  query: string,
+): Promise<{ lat: number; lng: number }> {
+  if (!query || !query.trim()) return { lat: 10.7769, lng: 106.7009 }
+  const cleaned = query.trim()
+  try {
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 2500)
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(cleaned)}&countrycodes=vn&limit=1`,
+      {
+        signal: controller.signal,
+        headers: { "Accept-Language": "vi,en;q=0.9" },
+      },
+    )
+    clearTimeout(timeoutId)
+    if (res.ok) {
+      const data = await res.json()
+      if (Array.isArray(data) && data.length > 0 && data[0].lat && data[0].lon) {
+        return {
+          lat: parseFloat(data[0].lat),
+          lng: parseFloat(data[0].lon),
+        }
+      }
+    }
+  } catch {}
+  return getDistrictCoordinates(cleaned)
 }
 
 /**

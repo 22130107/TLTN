@@ -8,11 +8,13 @@ export interface ExplorePlace {
   distance: number // in km (e.g. 1.2)
   distanceText: string
   district: string
+  address?: string
+  avgPrice?: number
   tags: string[]
   description: string
   image: string
-  categoryType: "quan-an" | "ca-phe" | "nha-hang" | "via-he" | "khac"
-  priceRange: "duoi-100k" | "100k-200k" | "200k-300k" | "tren-300k"
+  categoryType: string
+  priceRange: "duoi-100k" | "100k-200k" | "200k-300k" | "tren-300k" | "unknown"
   priceText: string
   latitude?: number
   longitude?: number

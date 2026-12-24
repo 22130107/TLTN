@@ -16,6 +16,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useRef,
   useState,
   useCallback,
   type ReactNode,
@@ -23,7 +24,7 @@ import {
 import type { User, Session } from "@supabase/supabase-js"
 import { supabase } from "@/lib/supabase/client"
 import type { ProfileRow } from "@/lib/supabase/types"
-import { saveUserLocation } from "@/utils/geolocation"
+import { getDistrictCoordinates } from "@/utils/geolocation"
 
 export interface AuthNotification {
   id: string
@@ -95,8 +96,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setNotification(null)
   }, [])
 
+  const profileVersion = useRef(0)
   const fetchProfile = useCallback(
     async (userId: string, currentUser?: User | null) => {
+      const version = ++profileVersion.current
       try {
         const { data, error } = await supabase
           .from("profiles")
@@ -107,14 +110,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!error && data) {
           const u = currentUser || (await supabase.auth.getUser()).data.user
           const rawMeta = u?.user_metadata || {}
+          if (version !== profileVersion.current || u?.id !== userId) return
+          const row = data as ProfileRow
           setProfile({
-            ...(data as ProfileRow),
-            location_name:
-              (data as any).location_name ||
-              rawMeta.location_name ||
-              "TP. Hồ Chí Minh",
-            latitude: (data as any).latitude ?? rawMeta.latitude ?? null,
-            longitude: (data as any).longitude ?? rawMeta.longitude ?? null,
+            ...row,
+            location_name: row.location_name ?? rawMeta.location_name ?? "",
+            latitude: row.location_name === "" ? null : row.latitude ?? rawMeta.latitude ?? null,
+            longitude: row.location_name === "" ? null : row.longitude ?? rawMeta.longitude ?? null,
           })
         } else if (
           error &&
@@ -122,7 +124,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             error.message?.includes("multiple (or no) rows"))
         ) {
           const u = currentUser || (await supabase.auth.getUser()).data.user
-          if (u) {
+          if (u?.id === userId && version === profileVersion.current) {
             const rawMeta = u.user_metadata || {}
             const newProfile = {
               id: u.id,
@@ -143,7 +145,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               .select("*")
               .single()
 
-            if (inserted) {
+            if (inserted && version === profileVersion.current) {
               setProfile(inserted as ProfileRow)
             }
           }
@@ -154,14 +156,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   )
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session)
-      setUser(session?.user ?? null)
-      if (session?.user) {
-        fetchProfile(session.user.id, session.user)
-      }
-      setIsLoading(false)
-    })
     if (typeof window !== "undefined") {
       const hash = window.location.hash
       const search = window.location.search
@@ -198,18 +192,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
       setSession(session)
       setUser(session?.user ?? null)
       if (session?.user) {
-        await fetchProfile(session.user.id, session.user)
+        const current = session.user
+        // Không chờ truy vấn Supabase bên trong callback thay đổi phiên.
+        void fetchProfile(current.id, current).finally(() => setIsLoading(false))
         if (event === "SIGNED_IN") {
           setIsAuthModalOpen(false)
         }
       } else {
+        profileVersion.current++
         setProfile(null)
+        setIsLoading(false)
       }
-      setIsLoading(false)
     })
 
     return () => {
@@ -370,55 +367,45 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const { latitude, longitude, location_name, ...dbProfileData } = updateData
 
-      // 1. Lưu thông tin vị trí vào user_metadata của Supabase Auth & LocalStorage
-      if (
-        latitude !== undefined ||
-        longitude !== undefined ||
-        location_name !== undefined
-      ) {
-        try {
-          await supabase.auth.updateUser({
-            data: {
-              ...(location_name !== undefined ? { location_name } : {}),
-              ...(latitude !== undefined ? { latitude } : {}),
-              ...(longitude !== undefined ? { longitude } : {}),
-            },
-          })
-        } catch {}
+      // Tự động phân giải tọa độ nếu location_name được cung cấp mà tọa độ bị thiếu/null
+      let finalLat =
+        latitude !== undefined && latitude !== null && !isNaN(Number(latitude))
+          ? Number(latitude)
+          : null
+      let finalLng =
+        longitude !== undefined && longitude !== null && !isNaN(Number(longitude))
+          ? Number(longitude)
+          : null
 
-        if (latitude && longitude) {
-          saveUserLocation({
-            lat: Number(latitude),
-            lng: Number(longitude),
-            addressName: location_name || "Vị trí đã lưu",
-            isGPS: true,
-          })
+      if (
+        (finalLat === null || finalLng === null) &&
+        location_name &&
+        location_name.trim()
+      ) {
+        const coords = getDistrictCoordinates(location_name)
+        finalLat = coords.lat
+        finalLng = coords.lng
+      }
+
+      const changesLocation = location_name !== undefined || latitude !== undefined || longitude !== undefined
+      const location = changesLocation ? { location_name, latitude: finalLat, longitude: finalLng } : {}
+      const basic = { ...dbProfileData, updated_at: new Date().toISOString() }
+      const write = (values: Record<string, unknown>) =>
+        supabase.from("profiles").update(values as never).eq("id", user.id).select("*").single()
+
+      let result = await write({ ...basic, ...location })
+      if (result.error && changesLocation && /location_name|latitude|longitude/.test(result.error.message)) {
+        // Hỗ trợ DB cũ chỉ lưu vị trí trong metadata.
+        result = await write(basic)
+        if (!result.error) {
+          const metadata = await supabase.auth.updateUser({ data: location })
+          if (metadata.error) return { error: metadata.error }
         }
       }
-
-      // 2. Cập nhật các cột thực tế của bảng profiles trong cơ sở dữ liệu
-      // Chỉ gửi các cột chắc chắn có trong bảng profiles: display_name, bio, phone, avatar_url
-      const dbPayload: Record<string, unknown> = {
-        updated_at: new Date().toISOString(),
-      }
-      if (dbProfileData.display_name !== undefined)
-        dbPayload.display_name = dbProfileData.display_name
-      if (dbProfileData.bio !== undefined)
-        dbPayload.bio = dbProfileData.bio
-      if (dbProfileData.phone !== undefined)
-        dbPayload.phone = dbProfileData.phone
-      if (dbProfileData.avatar_url !== undefined)
-        dbPayload.avatar_url = dbProfileData.avatar_url
-
-      const { error } = await supabase
-        .from("profiles")
-        .update(dbPayload as never)
-        .eq("id", user.id)
-
-      if (error) return { error }
-
-      // 3. Cập nhật state profile ngay lập tức trong React context
-      setProfile((prev) => (prev ? { ...prev, ...updateData } : null))
+      const saved = result.data as ProfileRow | null
+      if (result.error || !saved) return { error: result.error || new Error("Chưa lưu được hồ sơ.") }
+      profileVersion.current++
+      setProfile(prev => ({ ...prev, ...saved, ...location }))
 
       showNotification({
         type: "success",
@@ -436,7 +423,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       value={{
         user,
         session,
-        profile,
+        profile: profile?.id === user?.id ? profile : null,
         isLoading,
         isAuthModalOpen,
         authModalTab,

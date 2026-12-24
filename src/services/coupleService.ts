@@ -2,10 +2,8 @@ import { supabase } from "@/lib/supabase/client"
 import type {
   Couple,
   CoupleRequest,
-  CoupleProfile,
   CoupleMessage,
 } from "@/types/couple"
-import type { ProfileRow } from "@/lib/supabase/types"
 
 /**
  * Trợ thủ lấy Authorization headers chứa Supabase Access Token
@@ -15,48 +13,25 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
     "Content-Type": "application/json",
   }
   try {
-    const { data } = await supabase.auth.getSession()
-    if (data?.session?.access_token) {
-      headers["Authorization"] = `Bearer ${data.session.access_token}`
+    let { data } = await supabase.auth.getSession()
+    let session = data?.session
+
+    // Chủ động refresh session nếu token đã hết hạn hoặc sắp hết hạn (trong 60 giây)
+    if (session) {
+      const nowSeconds = Math.floor(Date.now() / 1000)
+      if (session.expires_at && session.expires_at <= nowSeconds + 60) {
+        const { data: refreshed, error } = await supabase.auth.refreshSession()
+        if (!error && refreshed?.session) {
+          session = refreshed.session
+        }
+      }
+    }
+
+    if (session?.access_token) {
+      headers["Authorization"] = `Bearer ${session.access_token}`
     }
   } catch {}
   return headers
-}
-
-/**
- * Lấy thông tin tóm tắt của một người dùng theo ID hoặc Email từ Supabase
- */
-export async function getUserProfileById(
-  userIdOrEmail: string,
-): Promise<CoupleProfile | null> {
-  try {
-    const trimmed = userIdOrEmail.trim()
-    const isEmail = trimmed.includes("@")
-
-    const query = supabase
-      .from("profiles")
-      .select("id, display_name, avatar_url, email")
-
-    const { data, error } = isEmail
-      ? await query.ilike("email", trimmed).maybeSingle()
-      : await query.eq("id", trimmed).maybeSingle()
-
-    if (error || !data) {
-      return null
-    }
-
-    const row = data as unknown as ProfileRow
-
-    return {
-      id: row.id,
-      display_name: row.display_name || "Thực khách HYUN",
-      avatar_url: row.avatar_url || "/img/profile-avatar.png",
-      email: row.email || undefined,
-    }
-  } catch (err) {
-    console.error("Lỗi khi lấy thông tin profile:", err)
-    return null
-  }
 }
 
 /**
@@ -70,18 +45,20 @@ export async function getCoupleFullStatus(
   outgoingRequests: CoupleRequest[]
 }> {
   try {
+    const headers = await getAuthHeaders()
+
+    if (!headers.Authorization) throw new Error("Vui lòng đăng nhập lại.")
+
     const res = await fetch(
       `/api/couple/status?userId=${encodeURIComponent(userId)}`,
       {
         method: "GET",
-        headers: await getAuthHeaders(),
+        headers,
         cache: "no-store",
       },
     )
 
-    if (!res.ok) {
-      throw new Error(`HTTP error ${res.status}`)
-    }
+    if (!res.ok) throw new Error("Không thể kết nối dịch vụ cặp đôi.")
 
     const data = await res.json()
     if (!data.success) {
@@ -94,12 +71,7 @@ export async function getCoupleFullStatus(
       outgoingRequests: data.outgoingRequests || [],
     }
   } catch (err) {
-    console.error("Lỗi khi lấy trạng thái cặp đôi:", err)
-    return {
-      couple: null,
-      incomingRequests: [],
-      outgoingRequests: [],
-    }
+    throw err instanceof Error ? err : new Error("Không tải được trạng thái cặp đôi.")
   }
 }
 
@@ -319,21 +291,15 @@ export async function fetchCoupleMessages(
   coupleId: string,
   limit = 100,
 ): Promise<CoupleMessage[]> {
-  try {
-    const res = await fetch(
-      `/api/couple/messages?coupleId=${encodeURIComponent(coupleId)}&limit=${limit}`,
-      {
-        headers: await getAuthHeaders(),
-        cache: "no-store",
-      },
-    )
-    if (!res.ok) return []
-    const data = await res.json()
-    return data.messages || []
-  } catch (err) {
-    console.warn("Lỗi khi tải tin nhắn qua HTTP:", err)
-    return []
+  const res = await fetch(
+    `/api/couple/messages?coupleId=${encodeURIComponent(coupleId)}&limit=${limit}`,
+    { headers: await getAuthHeaders(), cache: "no-store" },
+  )
+  const data = await res.json()
+  if (!res.ok || !data.success || !Array.isArray(data.messages)) {
+    throw new Error("Không tải được tin nhắn.")
   }
+  return data.messages
 }
 
 /**
@@ -344,12 +310,13 @@ export async function sendCoupleMessageHttp(
   senderId: string,
   text: string,
   type: "text" | "heart" = "text",
+  clientId?: string,
 ): Promise<{ success: boolean; message?: CoupleMessage; error?: string }> {
   try {
     const res = await fetch("/api/couple/message", {
       method: "POST",
       headers: await getAuthHeaders(),
-      body: JSON.stringify({ coupleId, senderId, text, type }),
+      body: JSON.stringify({ coupleId, senderId, text, type, clientId }),
     })
     const data = await res.json()
     return data

@@ -4,6 +4,7 @@ import { Suspense } from "react"
 import MainHeader from "@/components/navigation/MainHeader"
 import MainFooter from "@/components/navigation/MainFooter"
 import PlacesExplorer from "@/components/places/PlacesExplorer"
+import { createServerClient, isSupabaseConfigured } from "@/lib/supabase/server"
 import { getExplorePlaces } from "@/services/placesService"
 
 export const revalidate = 60
@@ -15,7 +16,10 @@ export const metadata: Metadata = {
 }
 
 export default async function PlacesPage() {
-  const explorePlaces = await getExplorePlaces()
+  const [explorePlaces, categories] = await Promise.all([
+    getExplorePlaces(),
+    isSupabaseConfigured ? createServerClient().from("categories").select("id,name").order("display_order") : null,
+  ])
 
   return (
     <div className="relative min-h-screen bg-[#fdefdf] text-[#1E293B] selection:bg-[#FF5C77] selection:text-white flex flex-col justify-between overflow-x-hidden">
@@ -41,7 +45,7 @@ export default async function PlacesPage() {
               </div>
             }
           >
-            <PlacesExplorer initialPlaces={explorePlaces} />
+            <PlacesExplorer initialPlaces={explorePlaces} categories={categories?.data || undefined} />
           </Suspense>
         </main>
       </div>
